@@ -1,8 +1,10 @@
+import { useState, type FormEvent } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { ToggleLeft, ToggleRight, Trash2, Loader2, Sparkles, AlertCircle, MessageCirclePlus } from "lucide-react";
+import { ToggleLeft, ToggleRight, Trash2, Loader2, Sparkles, AlertCircle, MessageCirclePlus, Webhook } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import type { Rule } from "@theaiinc/missive-core";
 import { useChat } from "@/hooks/useChat";
 
@@ -28,6 +30,7 @@ const actionLabel: Record<string, string> = {
   delete: "Delete",
   forward: "Forward",
   notify: "Notify",
+  webhook: "Webhook",
 };
 
 const conditionLabel: Record<string, string> = {
@@ -157,7 +160,92 @@ function RuleCard({ rule, onToggle, onDelete }: { rule: Rule; onToggle: () => vo
   );
 }
 
+/** Error text from a failed API call ({ message } from Nest, or { error }). */
+async function errorText(res: Response, fallback: string): Promise<string> {
+  const body = await res.json().catch(() => null);
+  const message = body?.message ?? body?.error;
+  return typeof message === "string" ? message : Array.isArray(message) ? message.join(", ") : fallback;
+}
+
+const webhookFields = ["from_address", "from_domain", "subject_contains", "account_email"] as const;
+
+/**
+ * A rule that POSTs matching mail (its raw source, signed) to a URL. Only a
+ * person writes these, never the AI; the server accepts only URLs on its
+ * allowlist (RULE_WEBHOOK_TARGETS).
+ */
+function WebhookRuleForm({ onDone }: { onDone: () => void }) {
+  const queryClient = useQueryClient();
+  const [name, setName] = useState("");
+  const [field, setField] = useState<(typeof webhookFields)[number]>("from_address");
+  const [value, setValue] = useState("");
+  const [url, setUrl] = useState("");
+  const create = useMutation({
+    mutationFn: async () => {
+      const res = await fetch("/api/v1/rules", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: name.trim(),
+          conditions: [{ field, operator: field === "subject_contains" ? "contains" : "equals", value: value.trim() }],
+          actions: [{ type: "webhook", params: { url: url.trim() } }],
+          enabled: true,
+        }),
+      });
+      if (!res.ok) throw new Error(await errorText(res, "Couldn't create the rule"));
+      const body = await res.json();
+      if (body?.error) throw new Error(body.error);
+      return body;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["rules"] });
+      onDone();
+    },
+  });
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (name.trim() && value.trim() && url.trim()) create.mutate();
+  };
+  return (
+    <Card className="p-4 max-w-2xl mb-4">
+      <form onSubmit={submit} className="space-y-3">
+        <h3 className="text-sm font-semibold text-foreground">New webhook rule</h3>
+        <p className="text-xs text-muted-foreground">
+          Mail that matches is sent, with its raw source, to the URL. Only URLs this server allows are accepted.
+        </p>
+        <Input placeholder="Rule name" value={name} onChange={(e) => setName(e.target.value)} aria-label="Rule name" />
+        <div className="flex gap-2">
+          <select
+            className="h-9 rounded-md border border-input bg-background px-2 text-sm"
+            value={field}
+            onChange={(e) => setField(e.target.value as (typeof webhookFields)[number])}
+            aria-label="Condition"
+          >
+            {webhookFields.map((f) => (
+              <option key={f} value={f}>
+                {conditionLabel[f]}
+              </option>
+            ))}
+          </select>
+          <Input placeholder={field === "subject_contains" ? "text" : "value"} value={value} onChange={(e) => setValue(e.target.value)} aria-label="Condition value" />
+        </div>
+        <Input type="url" placeholder="https://…" value={url} onChange={(e) => setUrl(e.target.value)} aria-label="Webhook URL" />
+        {create.isError && <p className="text-xs text-destructive">{(create.error as Error).message}</p>}
+        <div className="flex gap-2 justify-end">
+          <Button type="button" variant="ghost" size="sm" onClick={onDone}>
+            Cancel
+          </Button>
+          <Button type="submit" size="sm" disabled={create.isPending || !name.trim() || !value.trim() || !url.trim()}>
+            {create.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : "Create"}
+          </Button>
+        </div>
+      </form>
+    </Card>
+  );
+}
+
 export function Rules() {
+  const [addingWebhook, setAddingWebhook] = useState(false);
   const queryClient = useQueryClient();
   const { openChat } = useChat();
 
@@ -177,7 +265,7 @@ export function Rules() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ enabled }),
       });
-      if (!res.ok) throw new Error("Failed to toggle rule");
+      if (!res.ok) throw new Error(await errorText(res, "Failed to toggle rule"));
       return res.json();
     },
     onSuccess: () => {
@@ -205,14 +293,21 @@ export function Rules() {
               AI-generated organization rules that automatically process incoming emails
             </p>
           </div>
-          <Button variant="outline" size="sm" onClick={openChat}>
-            <MessageCirclePlus className="w-4 h-4 mr-1.5" />
-            New Rule
-          </Button>
+          <div className="flex gap-2">
+            <Button variant="outline" size="sm" onClick={() => setAddingWebhook(true)}>
+              <Webhook className="w-4 h-4 mr-1.5" />
+              Webhook
+            </Button>
+            <Button variant="outline" size="sm" onClick={openChat}>
+              <MessageCirclePlus className="w-4 h-4 mr-1.5" />
+              New Rule
+            </Button>
+          </div>
         </div>
       </div>
 
       <div className="flex-1 px-4 sm:px-8 py-6 overflow-y-auto">
+        {addingWebhook && <WebhookRuleForm onDone={() => setAddingWebhook(false)} />}
         {isLoading ? (
           <div className="flex items-center justify-center py-16 text-muted-foreground">
             <Loader2 className="w-5 h-5 animate-spin mr-2" />

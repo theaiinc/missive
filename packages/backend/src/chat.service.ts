@@ -2,6 +2,7 @@ import { Injectable, HttpException, HttpStatus } from "@nestjs/common";
 import { llmBaseUrl, llmHeaders, llmModel } from "./llm";
 import { StorageService } from "./storage/storage.service";
 import { RuleService } from "./rule.service";
+import { withoutWebhooks } from "./rule-webhook";
 import { ConnectorStore } from "./connector.store";
 
 export interface ChatMessage {
@@ -638,8 +639,14 @@ RULES:
       // Try to extract JSON from the response (it may have markdown fences)
       const jsonStr = raw.replace(/```(?:json)?\s*/gi, "").trim();
       const parsed = JSON.parse(jsonStr);
+      // The AI never proposes a webhook (sending mail elsewhere): only a
+      // person writes one. A proposal left with no actions is dropped.
+      const proposal = parsed.proposal ? { ...parsed.proposal, actions: withoutWebhooks(parsed.proposal.actions) } : null;
+      if (proposal && !proposal.needsClarification && proposal.actions.length === 0) {
+        return { proposal: null, message: "I can't set up a rule that sends mail to a webhook. Add webhook rules yourself on the Rules page." };
+      }
       return {
-        proposal: parsed.proposal ?? null,
+        proposal,
         message: parsed.message ?? "I couldn't understand that request. Please be more specific.",
       };
     } catch {

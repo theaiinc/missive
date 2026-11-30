@@ -217,10 +217,12 @@ export const RuleActionSchema = z.object({
     "delete",             // send to trash
     "forward",            // forward to email (future)
     "notify",             // send a notification
+    "webhook",            // POST the raw message, signed, to an allowlisted URL (user-created only)
   ]),
   // Extra params depend on type:
   // move_to_folder → params: { folder: "invoices" }
   // label → params: { label: "important" }
+  // webhook → params: { url: "https://…" } (origin must be in RULE_WEBHOOK_TARGETS)
   params: z.record(z.string()).optional(),
 });
 export type RuleAction = z.infer<typeof RuleActionSchema>;

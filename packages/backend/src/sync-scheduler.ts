@@ -9,6 +9,7 @@ import { UsersService } from "./users.service";
 import { runAsUser } from "./request-context";
 import { CalendarService } from "./calendar/calendar.service";
 import { StorageService } from "./storage/storage.service";
+import { WebhookService } from "./webhook.service";
 
 /**
  * Checks every connected account for new mail each minute, and every 5
@@ -32,6 +33,8 @@ export class SyncScheduler implements OnModuleInit {
   /** A pass still running when the next is due is not started again. */
   private mailRunning = false;
   private slowRunning = false;
+  private webhookRunning = false;
+  private webhookHandle: ReturnType<typeof setInterval> | null = null;
 
   constructor(
     private readonly sync: SyncService,
@@ -41,7 +44,8 @@ export class SyncScheduler implements OnModuleInit {
     private readonly events: SystemEventService,
     private readonly users: UsersService,
     private readonly calendar: CalendarService,
-    private readonly storage: StorageService
+    private readonly storage: StorageService,
+    private readonly webhooks: WebhookService
   ) {
     this.intervalMs = parseInt(process.env.AUTO_SYNC_INTERVAL_MS ?? "300000", 10);
     this.mailIntervalMs = parseInt(process.env.MAIL_SYNC_INTERVAL_MS ?? "60000", 10);
@@ -60,6 +64,9 @@ export class SyncScheduler implements OnModuleInit {
     // The slow work shortly after that, then every 5 minutes.
     setTimeout(() => void this.slowPass(), 30_000);
     this.intervalHandle = setInterval(() => void this.slowPass(), this.intervalMs);
+
+    // Rule webhooks due a retry (queued in the database, so they survive a restart).
+    this.webhookHandle = setInterval(() => void this.webhookPass(), 60_000);
 
     this.logger.log(
       `Mail checked every ${this.mailIntervalMs / 1000}s; organizer, calendars and rules every ${this.intervalMs / 1000}s`
@@ -83,6 +90,22 @@ export class SyncScheduler implements OnModuleInit {
       await this.forEachUser(() => this.tick());
     } finally {
       this.slowRunning = false;
+    }
+  }
+
+  private async webhookPass() {
+    if (this.webhookRunning) return;
+    this.webhookRunning = true;
+    try {
+      await this.forEachUser(async () => {
+        try {
+          await this.webhooks.deliverDue();
+        } catch (err) {
+          this.logger.error("Rule webhook delivery error:", safeError(err));
+        }
+      });
+    } finally {
+      this.webhookRunning = false;
     }
   }
 
@@ -238,7 +261,8 @@ export class SyncScheduler implements OnModuleInit {
 
   /** Allow graceful cleanup */
   stop() {
-    for (const handle of [this.intervalHandle, this.mailHandle]) if (handle) clearInterval(handle);
+    for (const handle of [this.intervalHandle, this.mailHandle, this.webhookHandle]) if (handle) clearInterval(handle);
+    this.webhookHandle = null;
     this.intervalHandle = null;
     this.mailHandle = null;
   }

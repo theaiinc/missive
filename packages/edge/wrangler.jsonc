@@ -12,6 +12,9 @@
   // Gmail / Outlook in Settings: GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET,
   // OUTLOOK_CLIENT_ID, OUTLOOK_CLIENT_SECRET, OUTLOOK_TENANT (their OAuth apps
   // must allow the redirect https://missive.theaiinc.com/oauth).
+  // Optional, for rule "webhook" actions: RULE_WEBHOOK_TARGETS (JSON, https
+  // origin → secret name, e.g. {"https://llm.valefront.com":"RULE_WEBHOOK_SECRET_VALEFRONT"})
+  // and that RULE_WEBHOOK_SECRET_<NAME> secret (the HMAC key).
   // The organizer and chat assistant run on Workers AI through /internal/ai (src/ai.ts).
   // Deploy: pnpm --filter @theaiinc/missive-edge run deploy (needs Docker).
   "name": "missive",
