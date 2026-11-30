@@ -65,6 +65,9 @@
   "r2_buckets": [{ "binding": "INBOUND", "bucket_name": "missive-inbound" }],
   "vars": {
     "APP_URL": "https://missive.theaiinc.com",
+    // Rule "webhook" actions may post only to these origins, each signed with the named secret (rule-webhook.ts):
+    // Valefront credits WorldFirst bank transfers from WorldFirst's "payment received" emails.
+    "RULE_WEBHOOK_TARGETS": "{\"https://llm.valefront.com\":\"RULE_WEBHOOK_SECRET_VALEFRONT\"}",
     // Google Calendar's own OAuth app (project missive-calendar); GCAL_CLIENT_SECRET is a secret.
     "GCAL_CLIENT_ID": "1063196567606-cbhjqvavvpkncr8pjibjhifudg7d9gg9.apps.googleusercontent.com",
     "AEGIS_ISSUER": "https://id.theaiinc.com",
