@@ -89,7 +89,7 @@ function setup() {
     getValidGmailToken: async () => "access",
     updateLastSyncAt: async () => {},
   };
-  const rules = { evaluate: vi.fn(async () => []), applyActions: vi.fn() };
+  const rules = { run: vi.fn(async () => []) };
   const events = { emit: vi.fn() };
   const sync = new SyncService(
     store as any,
@@ -130,11 +130,11 @@ describe("Gmail sync counts only new messages", () => {
 
   it("reports nothing new when the same messages are synced again", async () => {
     await env.sync.syncGmail();
-    env.rules.evaluate.mockClear();
+    env.rules.run.mockClear();
     env.events.emit.mockClear();
     const r = await env.sync.syncGmail();
     expect(r["me@example.com"]).toEqual({ synced: 0 });
-    expect(env.rules.evaluate).not.toHaveBeenCalled();
+    expect(env.rules.run).not.toHaveBeenCalled();
     expect(env.events.emit).not.toHaveBeenCalled();
   });
 

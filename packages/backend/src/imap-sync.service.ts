@@ -255,10 +255,8 @@ export class ImapSyncService {
           if (!isNew) continue;
 
           // Apply rules
-          const ruleActions = await this.rules.evaluate(missive);
-          if (ruleActions.length > 0) {
-            await this.rules.applyActions(missive.id, ruleActions);
-          }
+          // msg.source is the raw message: a rule's webhook action sends it as-is.
+          await this.rules.run(missive, msg.source);
 
           if (!thread.missiveIds.includes(missive.id)) thread.missiveIds.push(missive.id);
           thread.messageCount = thread.missiveIds.length;

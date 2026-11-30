@@ -145,8 +145,8 @@ export class MailboxService {
     await this.file(missive, root);
     await this.storage.saveAttachments(missive.id, fromParsedMail(parsed));
 
-    const actions = await this.rules.evaluate(missive);
-    if (actions.length) await this.rules.applyActions(missive.id, actions);
+    // The raw message as received: a rule's webhook action sends it as-is.
+    await this.rules.run(missive, raw);
     await this.addInvite(parsed);
     this.events.emit("missive.received", { type: "missive.received", timestamp: now, payload: missive });
     this.logger.log("Received mail for a hosted mailbox");

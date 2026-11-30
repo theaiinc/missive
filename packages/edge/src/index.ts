@@ -71,16 +71,23 @@ export interface Env extends AiEnv {
   VAPID_PRIVATE_KEY?: string;
   /** Secrets for the MISSIVE_SITES clients: AEGIS_CLIENT_SECRET_<CLIENT_ID>. */
   [secret: `AEGIS_CLIENT_SECRET_${string}`]: string | undefined;
+  /**
+   * Where rule "webhook" actions may POST: JSON, https origin → the name of
+   * the secret holding its HMAC key, which must start with RULE_WEBHOOK_SECRET_
+   * to reach the API (rule-webhook.ts in the backend).
+   */
+  RULE_WEBHOOK_TARGETS?: string;
+  [secret: `RULE_WEBHOOK_SECRET_${string}`]: string | undefined;
 }
 
 /** The backend reads which address a request came in on from this (auth/sites.ts). */
 const SITE_HEADER = "x-missive-host";
 
-/** The AEGIS_CLIENT_SECRET_<CLIENT_ID> secrets, for the container. */
-function siteSecrets(env: Env): Record<string, string> {
+/** The secrets whose names start with `prefix` (AEGIS_CLIENT_SECRET_<CLIENT_ID>, RULE_WEBHOOK_SECRET_<NAME>), for the container. */
+function prefixedSecrets(env: Env, prefix: string): Record<string, string> {
   return Object.fromEntries(
     Object.entries(env).filter(
-      (entry): entry is [string, string] => entry[0].startsWith("AEGIS_CLIENT_SECRET_") && typeof entry[1] === "string"
+      (entry): entry is [string, string] => entry[0].startsWith(prefix) && typeof entry[1] === "string"
     )
   );
 }
@@ -141,7 +148,10 @@ export class MissiveApi extends Container<Env> {
       AEGIS_CLIENT_SECRET: env.AEGIS_CLIENT_SECRET,
       MISSIVE_SITES: env.MISSIVE_SITES ?? "",
       MISSIVE_ORG_NAMES: env.MISSIVE_ORG_NAMES ?? "",
-      ...siteSecrets(env),
+      ...prefixedSecrets(env, "AEGIS_CLIENT_SECRET_"),
+      // Rule webhooks: the allowlist and each target's signing secret.
+      RULE_WEBHOOK_TARGETS: env.RULE_WEBHOOK_TARGETS ?? "",
+      ...prefixedSecrets(env, "RULE_WEBHOOK_SECRET_"),
       SESSION_SECRET: env.SESSION_SECRET,
       INBOUND_SECRET: env.INBOUND_SECRET,
       MISSIVE_DATA_KEY: env.MISSIVE_DATA_KEY,

@@ -1,5 +1,5 @@
 import { safeError } from "./log-safe";
-import { Injectable } from "@nestjs/common";
+import { Injectable, Optional } from "@nestjs/common";
 import { google } from "googleapis";
 import {
   ConnectorStore,
@@ -15,6 +15,7 @@ import { RuleService } from "./rule.service";
 import { EventEmitter2 } from "@nestjs/event-emitter";
 import type { Missive } from "@theaiinc/missive-core";
 import { graphAddresses, parseAddressList } from "./addresses";
+import { WebhookService } from "./webhook.service";
 
 /**
  * A sync result for an account the provider no longer lets us in to.
@@ -48,7 +49,22 @@ export class SyncService {
     private readonly storage: StorageService,
     private readonly rules: RuleService,
     private readonly eventEmitter: EventEmitter2,
-  ) {}
+    @Optional() webhooks?: WebhookService,
+  ) {
+    // Gmail mail already stored (a rule matching later, on re-evaluation)
+    // can still have its raw source fetched for a webhook action.
+    webhooks?.registerRawResolver("gmail", (missive) => this.gmailRawFor(missive));
+  }
+
+  /** The raw source of a stored Gmail message, from its account (null if the account is gone). */
+  private async gmailRawFor(missive: Missive): Promise<Buffer | null> {
+    if (!missive.accountEmail || !missive.providerMessageId) return null;
+    const connector = await this.store.getByEmail("gmail", missive.accountEmail);
+    if (!connector || connector.status === "needs_reauth") return null;
+    const oauth2 = this.store.createOAuth2Client();
+    oauth2.setCredentials({ access_token: await this.store.getValidGmailToken(connector.id) });
+    return gmailRaw(google.gmail({ version: "v1", auth: oauth2 as any }), missive.providerMessageId);
+  }
 
   /** Sync all Gmail accounts, or a specific one by email. */
   async syncGmail(email?: string): Promise<Record<string, any>> {
@@ -255,11 +271,9 @@ export class SyncService {
     );
     if (!isNew) return "repaired";
 
-    // Apply rules to the newly synced missive
-    const ruleActions = await this.rules.evaluate(missive);
-    if (ruleActions.length > 0) {
-      await this.rules.applyActions(missive.id, ruleActions);
-    }
+    // Apply rules to the newly synced missive. The raw message is fetched
+    // only if a webhook action needs it.
+    await this.rules.run(missive, () => gmailRaw(gmail, msg.id!));
 
     if (!thread.missiveIds.includes(missive.id))
       thread.missiveIds.push(missive.id);
@@ -468,11 +482,9 @@ export class SyncService {
           if (msg.hasAttachments)
             await this.saveOutlookAttachments(headers, msg.id, missive.id);
 
-          // Apply rules to the newly synced missive
-          const ruleActions = await this.rules.evaluate(missive);
-          if (ruleActions.length > 0) {
-            await this.rules.applyActions(missive.id, ruleActions);
-          }
+          // Apply rules to the newly synced missive (no raw source from
+          // Outlook here: a webhook action is skipped, with a warning).
+          await this.rules.run(missive);
 
           if (!thread.missiveIds.includes(missive.id))
             thread.missiveIds.push(missive.id);
@@ -859,6 +871,15 @@ function decodeGmailFilename(part: any): string | undefined {
     },
   );
   return decoded || undefined;
+}
+
+/**
+ * A Gmail message's RFC822 source (format=raw, base64url), byte for byte as
+ * Gmail keeps it: what arrived, with Gmail's own trace headers on top.
+ */
+async function gmailRaw(gmail: ReturnType<typeof google.gmail>, id: string): Promise<Buffer | null> {
+  const res = await gmail.users.messages.get({ userId: "me", id, format: "raw" });
+  return res.data.raw ? Buffer.from(res.data.raw, "base64url") : null;
 }
 
 function flattenParts(payload: any): any[] {

@@ -1,5 +1,5 @@
 import { openRow, openRows, sealJson } from "./storage/content-crypto";
-import { Injectable } from "@nestjs/common";
+import { BadRequestException, Injectable, Logger, Optional } from "@nestjs/common";
 import { PostgresService } from "./storage/postgres.service";
 import { MISSIVE_LIST_COLUMNS } from "./storage/storage.service";
 import type {
@@ -8,10 +8,23 @@ import type {
   RuleCondition,
   RuleAction,
 } from "@theaiinc/missive-core";
+import { validateRuleActions } from "./rule-webhook";
+import { WebhookService, type RawSource } from "./webhook.service";
 
 @Injectable()
 export class RuleService {
-  constructor(private readonly pg: PostgresService) {}
+  private readonly logger = new Logger(RuleService.name);
+
+  constructor(
+    private readonly pg: PostgresService,
+    @Optional() private readonly webhooks?: WebhookService,
+  ) {}
+
+  /** Refuses actions that can't run as written (a webhook to a URL that isn't allowlisted). */
+  private checkActions(actions: RuleAction[] | undefined) {
+    const problem = validateRuleActions(actions);
+    if (problem) throw new BadRequestException(problem);
+  }
 
   // ── CRUD ──
 
@@ -43,6 +56,7 @@ export class RuleService {
     enabled?: boolean;
     priority?: number;
   }): Promise<Rule> {
+    this.checkActions(data.actions);
     const id = `rule_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const { rows } = await this.pg.query(
       `INSERT INTO rules (id, name, description, conditions, actions, enabled, priority, created_at, updated_at)
@@ -73,6 +87,12 @@ export class RuleService {
       priority: number;
     }>
   ): Promise<Rule | null> {
+    if (data.actions !== undefined) this.checkActions(data.actions);
+    // Switching a rule back on checks its webhook target is (still) allowed.
+    else if (data.enabled === true) {
+      const current = await this.get(id);
+      if (current) this.checkActions(current.actions);
+    }
     const sets: string[] = [];
     const params: any[] = [];
     let idx = 1;
@@ -178,6 +198,24 @@ export class RuleService {
    * Marks the missive as evaluated so it won't be picked up again.
    */
   async evaluate(missive: Missive): Promise<RuleAction[]> {
+    return (await this.match(missive))?.actions ?? [];
+  }
+
+  /**
+   * Evaluates the rules against a message and applies the first match's
+   * actions; what the ingest paths (and the periodic re-evaluation) call.
+   * `raw` is the message's RFC822 source when the path has it (webhook
+   * actions send it; without it they are skipped). Returns the actions run.
+   */
+  async run(missive: Missive, raw?: RawSource): Promise<RuleAction[]> {
+    const rule = await this.match(missive);
+    if (!rule) return [];
+    await this.applyActions(missive.id, rule.actions, { rule, missive, raw });
+    return rule.actions;
+  }
+
+  /** The highest-priority enabled rule matching `missive` (counted as applied); marks it evaluated. */
+  private async match(missive: Missive): Promise<Rule | null> {
     const rules = await this.list();
     const enabled = rules.filter((r) => r.enabled);
 
@@ -193,7 +231,7 @@ export class RuleService {
           "UPDATE missives SET rules_evaluated_at = NOW() WHERE id = $1",
           [missive.id]
         );
-        return rule.actions;
+        return rule;
       }
     }
 
@@ -203,7 +241,7 @@ export class RuleService {
       [missive.id]
     );
 
-    return [];
+    return null;
   }
 
   /**
@@ -218,11 +256,8 @@ export class RuleService {
     let applied = 0;
 
     for (const missive of missives) {
-      const actions = await this.evaluate(missive);
-      if (actions.length > 0) {
-        await this.applyActions(missive.id, actions);
-        applied++;
-      }
+      const actions = await this.run(missive);
+      if (actions.length > 0) applied++;
     }
 
     return { applied, total: missives.length };
@@ -250,11 +285,8 @@ export class RuleService {
     let applied = 0;
 
     for (const missive of missives) {
-      const actions = await this.evaluate(missive);
-      if (actions.length > 0) {
-        await this.applyActions(missive.id, actions);
-        applied++;
-      }
+      const actions = await this.run(missive);
+      if (actions.length > 0) applied++;
     }
 
     return { applied, evaluated: missives.length };
@@ -263,7 +295,11 @@ export class RuleService {
   /**
    * Execute action list against a missive.
    */
-  async applyActions(missiveId: string, actions: RuleAction[]): Promise<void> {
+  async applyActions(
+    missiveId: string,
+    actions: RuleAction[],
+    context?: { rule: Rule; missive: Missive; raw?: RawSource },
+  ): Promise<void> {
     for (const action of actions) {
       switch (action.type) {
         case "move_to_folder": {
@@ -312,6 +348,16 @@ export class RuleService {
             "UPDATE missives SET status = 'deleted', updated_at = NOW() WHERE id = $1",
             [missiveId]
           );
+          break;
+        }
+        case "webhook": {
+          // Queued and sent in the background (WebhookService); never holds up ingest.
+          const url = action.params?.url;
+          if (!context || !this.webhooks || !url) {
+            this.logger.warn(`Webhook action skipped for missive ${missiveId}: ${!url ? "no URL" : "no rule context"}`);
+            break;
+          }
+          await this.webhooks.enqueue(context.rule, url, context.missive, context.raw);
           break;
         }
         // "notify" is handled server-side via event emitter (future)
