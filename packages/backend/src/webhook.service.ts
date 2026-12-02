@@ -47,12 +47,22 @@ export class WebhookService {
   private readonly resolvers = new Map<string, RawResolver>();
 
   /**
-   * When the earliest retry this process scheduled is due (ms since epoch), so
-   * the scheduler only asks the database for due deliveries when one can be
-   * (asking every minute kept it awake). 0 at startup: retries queued before a
-   * restart are looked for once; the scheduler also looks hourly regardless.
+   * When the retries this process scheduled are due (ms since epoch), so the
+   * scheduler only asks the database for due deliveries when one can be
+   * (asking every minute kept it awake). The 0 makes it look once after
+   * startup, for retries queued before a restart; it also looks hourly regardless.
    */
-  nextRetryAt = 0;
+  private retryTimes: number[] = [0];
+
+  /** When the earliest scheduled retry is due; Infinity when none is. */
+  get nextRetryAt(): number {
+    return this.retryTimes.length ? Math.min(...this.retryTimes) : Number.POSITIVE_INFINITY;
+  }
+
+  /** The scheduler is looking for every retry due by `now` (deliverDue). */
+  takeDueRetries(now: number): void {
+    this.retryTimes = this.retryTimes.filter((t) => t > now);
+  }
 
   constructor(private readonly pg: PostgresService) {}
 
@@ -235,7 +245,7 @@ export class WebhookService {
         WHERE id = $1`,
       [id, attempts, status, lastError, next.toISOString()],
     );
-    this.nextRetryAt = Math.min(this.nextRetryAt, next.getTime());
+    this.retryTimes.push(next.getTime());
     this.logger.warn(`Webhook attempt ${attempts} failed (${tag}): ${lastError}; retrying at ${next.toISOString()}`);
     return "retry";
   }

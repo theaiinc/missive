@@ -118,8 +118,8 @@ export class SyncScheduler implements OnModuleInit {
     if (this.webhookRunning) return;
     this.webhookRunning = true;
     this.lastWebhookAt = Date.now();
-    // Attempts that fail again during this pass set it anew.
-    this.webhooks.nextRetryAt = Number.POSITIVE_INFINITY;
+    // This pass sends everything due now; attempts that fail again schedule anew.
+    this.webhooks.takeDueRetries(this.lastWebhookAt);
     try {
       await this.forEachUser(async () => {
         try {

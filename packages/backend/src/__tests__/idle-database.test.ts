@@ -228,3 +228,18 @@ describe("workDue", () => {
     expect(workDue(t0 + 5 * MIN, t0, t0 + 5 * MIN - 1_000, 5 * MIN, 60 * MIN)).toBe(true);
   });
 });
+
+describe("WebhookService retry times", () => {
+  it("looks once after startup, then only when a scheduled retry is due", async () => {
+    const { WebhookService } = await import("../webhook.service");
+    const service = new WebhookService({} as any);
+    expect(service.nextRetryAt).toBe(0);
+    service.takeDueRetries(1_000);
+    expect(service.nextRetryAt).toBe(Number.POSITIVE_INFINITY);
+    (service as any).retryTimes.push(5_000, 2_000);
+    expect(service.nextRetryAt).toBe(2_000);
+    // A pass at 2s sends the first; the later one is still remembered.
+    service.takeDueRetries(2_000);
+    expect(service.nextRetryAt).toBe(5_000);
+  });
+});

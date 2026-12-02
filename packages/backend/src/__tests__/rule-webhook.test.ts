@@ -264,7 +264,7 @@ describe("WebhookService", () => {
     });
     for (let n = 2; n <= MAX_WEBHOOK_ATTEMPTS; n++) {
       row.next_attempt_at = new Date(0);
-      service.nextRetryAt = Number.POSITIVE_INFINITY; // as the scheduler's pass does
+      service.takeDueRetries(Number.MAX_SAFE_INTEGER); // the test makes it due early; a pass then takes it
       expect(await service.attempt(row.id)).toBe(n < MAX_WEBHOOK_ATTEMPTS ? "retry" : "failed");
       // The scheduler is told when to look again (it doesn't ask the database every minute).
       if (n < MAX_WEBHOOK_ATTEMPTS) expect(service.nextRetryAt).toBe(row.next_attempt_at.getTime());
