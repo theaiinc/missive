@@ -15,12 +15,18 @@ export function lastActivity(): number {
   return last;
 }
 
+/** How long things must have been quiet before the follow-up runs (see workDue). */
+export const SETTLE_MS = 60_000;
+
 /**
- * Whether periodic work is due: every `activeMs` while something happened
- * since it last ran, else every `idleMs`.
+ * Whether periodic work is due. After something happened since it last ran:
+ * once things have been quiet for SETTLE_MS (a burst of mail is handled
+ * together, and the database can suspend soon after), or `activeMs` after
+ * the last run while activity goes on. With nothing happening, every `idleMs`.
  */
 export function workDue(now: number, lastRun: number, activity: number, activeMs: number, idleMs: number): boolean {
   const since = now - lastRun;
   if (since >= idleMs) return true;
-  return since >= activeMs && activity > lastRun;
+  if (activity <= lastRun) return false;
+  return now - activity >= SETTLE_MS || since >= activeMs;
 }

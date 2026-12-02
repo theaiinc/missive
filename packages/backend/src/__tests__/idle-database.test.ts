@@ -208,13 +208,38 @@ describe("inboxGained", () => {
 
 describe("workDue", () => {
   const MIN = 60_000;
-  it("runs 5 minutes after activity, else hourly", () => {
-    const t0 = 1_000_000_000;
-    // Nothing happened since the last run: not before the hour.
+  const t0 = 1_000_000_000;
+  it("runs hourly when nothing happens", () => {
     expect(workDue(t0 + 10 * MIN, t0, t0 - MIN, 5 * MIN, 60 * MIN)).toBe(false);
     expect(workDue(t0 + 60 * MIN, t0, t0 - MIN, 5 * MIN, 60 * MIN)).toBe(true);
-    // Mail came in: 5 minutes after the last run.
-    expect(workDue(t0 + 3 * MIN, t0, t0 + 2 * MIN, 5 * MIN, 60 * MIN)).toBe(false);
-    expect(workDue(t0 + 5 * MIN, t0, t0 + 2 * MIN, 5 * MIN, 60 * MIN)).toBe(true);
+  });
+
+  it("follows mail a minute after things went quiet", () => {
+    // Mail stored 2 minutes after the last run.
+    expect(workDue(t0 + 2 * MIN + 30_000, t0, t0 + 2 * MIN, 5 * MIN, 60 * MIN)).toBe(false);
+    expect(workDue(t0 + 3 * MIN, t0, t0 + 2 * MIN, 5 * MIN, 60 * MIN)).toBe(true);
+    // Long after the last run, it doesn't wait.
+    expect(workDue(t0 + 20 * MIN, t0, t0 + 20 * MIN - 1_000, 5 * MIN, 60 * MIN)).toBe(true);
+  });
+
+  it("runs every 5 minutes while activity goes on", () => {
+    // Someone has been busy in the app since the last run, up to just now.
+    expect(workDue(t0 + 3 * MIN, t0, t0 + 3 * MIN - 1_000, 5 * MIN, 60 * MIN)).toBe(false);
+    expect(workDue(t0 + 5 * MIN, t0, t0 + 5 * MIN - 1_000, 5 * MIN, 60 * MIN)).toBe(true);
+  });
+});
+
+describe("WebhookService retry times", () => {
+  it("looks once after startup, then only when a scheduled retry is due", async () => {
+    const { WebhookService } = await import("../webhook.service");
+    const service = new WebhookService({} as any);
+    expect(service.nextRetryAt).toBe(0);
+    service.takeDueRetries(1_000);
+    expect(service.nextRetryAt).toBe(Number.POSITIVE_INFINITY);
+    (service as any).retryTimes.push(5_000, 2_000);
+    expect(service.nextRetryAt).toBe(2_000);
+    // A pass at 2s sends the first; the later one is still remembered.
+    service.takeDueRetries(2_000);
+    expect(service.nextRetryAt).toBe(5_000);
   });
 });

@@ -46,6 +46,24 @@ export class WebhookService {
   private readonly logger = new Logger(WebhookService.name);
   private readonly resolvers = new Map<string, RawResolver>();
 
+  /**
+   * When the retries this process scheduled are due (ms since epoch), so the
+   * scheduler only asks the database for due deliveries when one can be
+   * (asking every minute kept it awake). The 0 makes it look once after
+   * startup, for retries queued before a restart; it also looks hourly regardless.
+   */
+  private retryTimes: number[] = [0];
+
+  /** When the earliest scheduled retry is due; Infinity when none is. */
+  get nextRetryAt(): number {
+    return this.retryTimes.length ? Math.min(...this.retryTimes) : Number.POSITIVE_INFINITY;
+  }
+
+  /** The scheduler is looking for every retry due by `now` (deliverDue). */
+  takeDueRetries(now: number): void {
+    this.retryTimes = this.retryTimes.filter((t) => t > now);
+  }
+
   constructor(private readonly pg: PostgresService) {}
 
   /** Lets a sync service fetch the raw source of its provider's stored mail (e.g. Gmail). */
@@ -227,6 +245,7 @@ export class WebhookService {
         WHERE id = $1`,
       [id, attempts, status, lastError, next.toISOString()],
     );
+    this.retryTimes.push(next.getTime());
     this.logger.warn(`Webhook attempt ${attempts} failed (${tag}): ${lastError}; retrying at ${next.toISOString()}`);
     return "retry";
   }
