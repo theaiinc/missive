@@ -68,6 +68,11 @@
     // Rule "webhook" actions may post only to these origins, each signed with the named secret (rule-webhook.ts):
     // Valefront credits WorldFirst bank transfers from WorldFirst's "payment received" emails.
     "RULE_WEBHOOK_TARGETS": "{\"https://llm.valefront.com\":\"RULE_WEBHOOK_SECRET_VALEFRONT\"}",
+    // Bill-like mail of these mailboxes goes to Bookkeeper's "Bills to review" (backend bill-feed.ts),
+    // with the Aegis client below; BOOKKEEPER_BILLS_CLIENT_SECRET is a secret. Off while any is missing.
+    "BILL_FEED_ACCOUNTS": "steve.tran@theaiinc.com",
+    "BOOKKEEPER_URL": "https://bookkeeper.theaiinc.com",
+    "BOOKKEEPER_BILLS_CLIENT_ID": "missive-bookkeeper-bills",
     // Google Calendar's own OAuth app (project missive-calendar); GCAL_CLIENT_SECRET is a secret.
     "GCAL_CLIENT_ID": "1063196567606-cbhjqvavvpkncr8pjibjhifudg7d9gg9.apps.googleusercontent.com",
     "AEGIS_ISSUER": "https://id.theaiinc.com",
