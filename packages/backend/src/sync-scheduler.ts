@@ -10,10 +10,21 @@ import { runAsUser } from "./request-context";
 import { CalendarService } from "./calendar/calendar.service";
 import { StorageService } from "./storage/storage.service";
 import { WebhookService } from "./webhook.service";
+import { lastActivity, workDue } from "./activity";
+
+/** Webhook retries are looked for every minute while there's been activity this recently. */
+const WEBHOOK_WARM_MS = 10 * 60_000;
 
 /**
- * Checks every connected account for new mail each minute, and every 5
- * minutes runs the slower work: files, calendars, the organizer and rules.
+ * Checks every connected account for new mail each minute, and runs the
+ * slower work (files, calendars, the organizer and rules) 5 minutes after
+ * something happened, or hourly when nothing does.
+ *
+ * Neon suspends the database after 5 idle minutes, and used to never get
+ * them: the scheduler read users and accounts every minute and wrote each
+ * account's last check. Now a mail check that finds nothing new asks nothing
+ * of the database (those reads are memoized, the check time is kept in
+ * memory), and the slower work waits for a reason to run (activity.ts).
  *
  * Mail and the slow work used to share one 5-minute tick, run user after
  * user, so new mail could wait 5 minutes plus however long everyone's
@@ -26,8 +37,12 @@ export class SyncScheduler implements OnModuleInit {
   private intervalHandle: ReturnType<typeof setInterval> | null = null;
   private mailHandle: ReturnType<typeof setInterval> | null = null;
 
-  /** How often to run the slow work (ms). Default 5 minutes. */
+  /** How soon the slow work follows activity (ms). Default 5 minutes. */
   private readonly intervalMs: number;
+  /** How often the slow work runs when nothing happens (ms). Default 1 hour. */
+  private readonly idleIntervalMs: number;
+  private lastSlowAt = 0;
+  private lastWebhookAt = 0;
   /** How often to check for new mail (ms). Default 1 minute. */
   private readonly mailIntervalMs: number;
   /** A pass still running when the next is due is not started again. */
@@ -49,6 +64,7 @@ export class SyncScheduler implements OnModuleInit {
   ) {
     this.intervalMs = parseInt(process.env.AUTO_SYNC_INTERVAL_MS ?? "300000", 10);
     this.mailIntervalMs = parseInt(process.env.MAIL_SYNC_INTERVAL_MS ?? "60000", 10);
+    this.idleIntervalMs = parseInt(process.env.IDLE_SYNC_INTERVAL_MS ?? "3600000", 10);
   }
 
   onModuleInit() {
@@ -61,15 +77,21 @@ export class SyncScheduler implements OnModuleInit {
     setTimeout(() => void this.mailPass(), 10_000);
     this.mailHandle = setInterval(() => void this.mailPass(), this.mailIntervalMs);
 
-    // The slow work shortly after that, then every 5 minutes.
+    // The slow work shortly after that, then when due (looked at each minute).
     setTimeout(() => void this.slowPass(), 30_000);
-    this.intervalHandle = setInterval(() => void this.slowPass(), this.intervalMs);
+    this.intervalHandle = setInterval(() => {
+      if (workDue(Date.now(), this.lastSlowAt, lastActivity(), this.intervalMs, this.idleIntervalMs)) void this.slowPass();
+    }, 60_000);
 
-    // Rule webhooks due a retry (queued in the database, so they survive a restart).
-    this.webhookHandle = setInterval(() => void this.webhookPass(), 60_000);
+    // Rule webhooks due a retry (queued in the database, so they survive a
+    // restart): each minute while there's activity, else with the hourly work.
+    this.webhookHandle = setInterval(() => {
+      const now = Date.now();
+      if (now - lastActivity() < WEBHOOK_WARM_MS || now - this.lastWebhookAt >= this.idleIntervalMs) void this.webhookPass();
+    }, 60_000);
 
     this.logger.log(
-      `Mail checked every ${this.mailIntervalMs / 1000}s; organizer, calendars and rules every ${this.intervalMs / 1000}s`
+      `Mail checked every ${this.mailIntervalMs / 1000}s; organizer, calendars and rules ${this.intervalMs / 1000}s after activity, else every ${this.idleIntervalMs / 1000}s`
     );
   }
 
@@ -86,6 +108,7 @@ export class SyncScheduler implements OnModuleInit {
   private async slowPass() {
     if (this.slowRunning) return;
     this.slowRunning = true;
+    this.lastSlowAt = Date.now();
     try {
       await this.forEachUser(() => this.tick());
     } finally {
@@ -96,6 +119,7 @@ export class SyncScheduler implements OnModuleInit {
   private async webhookPass() {
     if (this.webhookRunning) return;
     this.webhookRunning = true;
+    this.lastWebhookAt = Date.now();
     try {
       await this.forEachUser(async () => {
         try {

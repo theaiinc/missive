@@ -5,6 +5,7 @@ import { NestFactory } from "@nestjs/core";
 import type { NestExpressApplication } from "@nestjs/platform-express";
 import { AppModule } from "./app.module";
 import { JsonExceptionFilter } from "./json-exception.filter";
+import { noteActivity } from "./activity";
 
 // Load .env from monorepo root before Nest boots
 dotenv.config({ path: path.resolve(__dirname, "../../../.env") });
@@ -26,6 +27,14 @@ async function bootstrap() {
     verify: (req: any, _res: unknown, buf: Buffer) => {
       if (String(req.url ?? "").startsWith("/api/v1/hooks/")) req.rawBody = buf.toString("utf8");
     },
+  });
+
+  // Someone changing something (or mail handed over by the edge Worker): the
+  // scheduler's slower work follows up within minutes (activity.ts). Reads,
+  // and the open app's polling, don't count, so an idle app lets the database sleep.
+  app.use((req: { method: string }, _res: unknown, next: () => void) => {
+    if (req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS") noteActivity();
+    next();
   });
 
   app.enableCors({

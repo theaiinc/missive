@@ -70,6 +70,37 @@ export class ConnectorStore {
    */
   private readonly refreshing = new Map<string, Promise<string>>();
 
+  /**
+   * Access tokens refreshed with a refresh token the provider didn't change
+   * (Google never rotates it), by connector id. They're only an hour's
+   * shortcut, so they live in memory: saving each one woke the database up
+   * every hour for every account. After a restart the account just refreshes once.
+   */
+  private readonly accessTokens = new Map<string, { access_token: string; expiry_date: number }>();
+
+  /** A remembered access token still good for a minute, if any. */
+  private rememberedToken(connectorId: string): string | null {
+    const t = this.accessTokens.get(connectorId);
+    return t && t.expiry_date > Date.now() + 60000 ? t.access_token : null;
+  }
+
+  /**
+   * When each account was last checked with the provider, by connector id.
+   * Checking every minute and finding nothing new used to write last_sync_at
+   * each time, which kept the database awake around the clock. Now it's kept
+   * here, shown in place of the stored time, and written at most every
+   * LAST_SYNC_PERSIST_MS (so a restart doesn't lose it for long).
+   */
+  private readonly checkedAt = new Map<string, { at: string; persistedAt: number }>();
+
+  private withCheckedAt(connector: StoredConnector): StoredConnector {
+    const checked = this.checkedAt.get(connector.id)?.at;
+    if (checked && (!connector.lastSyncAt || Date.parse(checked) > Date.parse(connector.lastSyncAt))) {
+      return { ...connector, lastSyncAt: checked };
+    }
+    return connector;
+  }
+
   private dedupeRefresh(connectorId: string, run: () => Promise<string>): Promise<string> {
     const running = this.refreshing.get(connectorId);
     if (running) return running;
@@ -159,6 +190,8 @@ export class ConnectorStore {
     if (!connector || connector.provider !== "gcal") throw new Error(`Invalid or missing Google Calendar connector: ${connectorId}`);
     const tokens = connector.tokens;
     if (tokens.access_token && Number(tokens.expiry_date ?? 0) > Date.now() + 60000) return tokens.access_token;
+    const remembered = this.rememberedToken(connectorId);
+    if (remembered) return remembered;
     if (!tokens.refresh_token) throw new Error("No refresh token available — reconnect Google Calendar");
     const oauth2 = this.createCalendarOAuthClient();
     oauth2.setCredentials({ refresh_token: tokens.refresh_token });
@@ -168,6 +201,7 @@ export class ConnectorStore {
       refresh_token: credentials.refresh_token ?? tokens.refresh_token,
       expiry_date: credentials.expiry_date ?? undefined,
     };
+    if (this.remember(connectorId, fresh, tokens.refresh_token)) return fresh.access_token;
     await this.save("gcal", { provider: "gcal", label: connector.label, email: connector.email, tokens: fresh, connectedAt: connector.connectedAt });
     return fresh.access_token;
   }
@@ -191,6 +225,8 @@ export class ConnectorStore {
       if (tokens.access_token && expiry > Date.now() + 60000) {
         return tokens.access_token;
       }
+      const remembered = this.rememberedToken(connectorId);
+      if (remembered) return remembered;
 
       // Need to refresh
       if (!tokens.refresh_token) {
@@ -208,6 +244,7 @@ export class ConnectorStore {
         refresh_token: credentials.refresh_token ?? tokens.refresh_token,
         expiry_date: credentials.expiry_date ?? undefined,
       };
+      if (this.remember(connectorId, freshTokens, tokens.refresh_token)) return freshTokens.access_token;
       await this.save("gmail", {
         provider: "gmail",
         label: connector.label,
@@ -218,6 +255,20 @@ export class ConnectorStore {
 
       return freshTokens.access_token;
     });
+  }
+
+  /**
+   * Keeps a refreshed access token in memory instead of saving it, when the
+   * refresh token is the one already stored. False when it must be saved.
+   */
+  private remember(
+    connectorId: string,
+    fresh: { access_token: string; refresh_token?: string; expiry_date?: number },
+    storedRefreshToken: string,
+  ): boolean {
+    if (!fresh.expiry_date || fresh.refresh_token !== storedRefreshToken) return false;
+    this.accessTokens.set(connectorId, { access_token: fresh.access_token, expiry_date: fresh.expiry_date });
+    return true;
   }
 
   // ── Outlook / Microsoft OAuth ──
@@ -369,6 +420,8 @@ export class ConnectorStore {
     data: Omit<StoredConnector, "id">
   ): Promise<StoredConnector> {
     const id = await ConnectorStore.idFor(provider, data.email);
+    // New tokens (a reconnect, or a refresh that had to be saved) replace any remembered one.
+    this.accessTokens.delete(id);
     const { rows } = await this.pg.query(
       `INSERT INTO connectors (id, provider, label, email, credentials, status, created_at, updated_at)
        VALUES ($1, $2, $3, $4, $5, 'active', NOW(), NOW())
@@ -405,32 +458,47 @@ export class ConnectorStore {
     return this.get(await ConnectorStore.idFor(provider, email));
   }
 
+  // Reads are memoized until anything is written (PostgresService.memo): the
+  // scheduler asks for every account each minute, and that alone kept the
+  // database from ever suspending.
+
   async get(id: string): Promise<StoredConnector | undefined> {
-    const { rows } = await this.pg.query(
-      "SELECT * FROM connectors WHERE id = $1",
-      [id]
-    );
-    if (rows.length === 0) return undefined;
-    return rowToConnector(rows[0]);
+    const connector = await this.pg.memo(`connectors:get:${id}`, async () => {
+      const { rows } = await this.pg.query(
+        "SELECT * FROM connectors WHERE id = $1",
+        [id]
+      );
+      if (rows.length === 0) return undefined;
+      return rowToConnector(rows[0]);
+    });
+    return connector && this.withCheckedAt(connector);
   }
 
   async list(provider: string): Promise<StoredConnector[]> {
-    const { rows } = await this.pg.query(
-      "SELECT * FROM connectors WHERE provider = $1 ORDER BY created_at ASC",
-      [provider]
-    );
-    return Promise.all(rows.map(rowToConnector));
+    const connectors = await this.pg.memo(`connectors:list:${provider}`, async () => {
+      const { rows } = await this.pg.query(
+        "SELECT * FROM connectors WHERE provider = $1 ORDER BY created_at ASC",
+        [provider]
+      );
+      return Promise.all(rows.map(rowToConnector));
+    });
+    return connectors.map((c) => this.withCheckedAt(c));
   }
 
   async listAll(): Promise<StoredConnector[]> {
-    const { rows } = await this.pg.query(
-      "SELECT * FROM connectors ORDER BY provider, created_at ASC"
-    );
-    return Promise.all(rows.map(rowToConnector));
+    const connectors = await this.pg.memo("connectors:listAll", async () => {
+      const { rows } = await this.pg.query(
+        "SELECT * FROM connectors ORDER BY provider, created_at ASC"
+      );
+      return Promise.all(rows.map(rowToConnector));
+    });
+    return connectors.map((c) => this.withCheckedAt(c));
   }
 
   /** Disconnects an account: its tokens, and the calendars copied from it (their events cascade). */
   async remove(id: string): Promise<void> {
+    this.accessTokens.delete(id);
+    this.checkedAt.delete(id);
     await this.pg.query("DELETE FROM calendars WHERE connector_id = $1", [id]);
     await this.pg.query("DELETE FROM calendar_accounts WHERE connector_id = $1", [id]);
     await this.pg.query("DELETE FROM connectors WHERE id = $1", [id]);
@@ -440,11 +508,18 @@ export class ConnectorStore {
     await this.pg.query("UPDATE connectors SET attachments_backfilled_at = NOW() WHERE id = $1", [id]);
   }
 
+  /** The account was just checked with its provider (see checkedAt). */
   async updateLastSyncAt(id: string): Promise<void> {
+    const now = Date.now();
+    const seen = this.checkedAt.get(id);
+    const persistedAt = seen?.persistedAt ?? 0;
+    this.checkedAt.set(id, { at: new Date(now).toISOString(), persistedAt });
+    if (now - persistedAt < LAST_SYNC_PERSIST_MS) return;
     await this.pg.query(
       "UPDATE connectors SET last_sync_at = NOW() WHERE id = $1",
       [id]
     );
+    this.checkedAt.set(id, { at: new Date(now).toISOString(), persistedAt: now });
   }
 
   getAppUrl(): string {
@@ -453,6 +528,9 @@ export class ConnectorStore {
 }
 
 const CREDENTIALS_AAD = "connectors.credentials";
+
+/** How often a connector's last check is written to the database (the rest of the time it's kept in memory). */
+const LAST_SYNC_PERSIST_MS = 6 * 60 * 60_000;
 
 async function rowToConnector(row: any): Promise<StoredConnector> {
   // Encrypted rows hold a JSON string ("mv1.…"); rows from before encryption

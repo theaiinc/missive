@@ -42,6 +42,9 @@ function reauthResult(
  */
 export const mailboxSeen = new Map<string, string>();
 
+/** How often backfillAttachments looks over a Gmail account again. */
+const GMAIL_BACKFILL_EVERY_MS = 24 * 60 * 60_000;
+
 @Injectable()
 export class SyncService {
   constructor(
@@ -102,7 +105,11 @@ export class SyncService {
         // Any change to the mailbox (new mail above all) moves its history id.
         const profile = await gmail.users.getProfile({ userId: "me" });
         const mark = String(profile.data.historyId ?? "");
-        if (mark && mailboxSeen.get(connector.id) === mark) {
+        const seen = mailboxSeen.get(connector.id);
+        // The history id also moves when mail is read, labelled or sent;
+        // only something arriving in the inbox needs the database.
+        if (mark && seen && (seen === mark || !(await inboxGained(gmail, seen)))) {
+          mailboxSeen.set(connector.id, mark);
           results[connector.email] = { synced: 0, unchanged: true };
           // Checked just now, so Settings says so.
           await this.store.updateLastSyncAt(connector.id).catch(() => {});
@@ -561,11 +568,14 @@ export class SyncService {
    * Re-runnable recovery for files on mail synced before Missive kept
    * attachments. Each scheduler run checks Gmail's attachment-bearing messages
    * that have no stored files, so partial or previously skipped runs recover later.
-   * A failure leaves the account for the next run.
+   * A failure leaves the account for the next run. A Gmail account is checked
+   * at most once a day (GMAIL_BACKFILL_EVERY_MS): each check looks up hundreds
+   * of messages, and every 5 minutes that alone kept the database busy.
    */
   async backfillAttachments(): Promise<void> {
     for (const c of await this.store.list("gmail")) {
       if (c.status === "needs_reauth") continue;
+      if (c.attachmentsBackfilledAt && Date.now() - Date.parse(c.attachmentsBackfilledAt) < GMAIL_BACKFILL_EVERY_MS) continue;
       try {
         const oauth2 = this.store.createOAuth2Client();
         oauth2.setCredentials({
@@ -871,6 +881,29 @@ function decodeGmailFilename(part: any): string | undefined {
     },
   );
   return decoded || undefined;
+}
+
+/**
+ * Whether anything reached the inbox since history id `since`: a new message,
+ * or one moved (back) there. True when Gmail can't say (an old history id),
+ * so the caller looks at the inbox itself.
+ */
+export async function inboxGained(gmail: ReturnType<typeof google.gmail>, since: string): Promise<boolean> {
+  try {
+    const res = await gmail.users.history.list({
+      userId: "me",
+      startHistoryId: since,
+      labelId: "INBOX",
+      historyTypes: ["messageAdded", "labelAdded"],
+      maxResults: 100,
+    });
+    if (res.data.nextPageToken) return true;
+    return (res.data.history ?? []).some(
+      (h) => (h.messagesAdded?.length ?? 0) > 0 || (h.labelsAdded ?? []).some((l) => l.labelIds?.includes("INBOX")),
+    );
+  } catch {
+    return true;
+  }
 }
 
 /**

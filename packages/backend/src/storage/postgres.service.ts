@@ -4,6 +4,22 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { currentUser, runAsUser } from "../request-context";
 
+/**
+ * Anything but a plain read counts as a write (and bumps the data version).
+ * WITH … SELECT is a read unless it contains a data-changing statement.
+ */
+const READ_ONLY = /^\s*(select|show|explain)\b/i;
+const WITH_READ = /^\s*with\b/i;
+const CHANGES = /\b(insert|update|delete|merge)\b/i;
+export function isWrite(sql: string): boolean {
+  if (READ_ONLY.test(sql)) return false;
+  if (WITH_READ.test(sql)) return CHANGES.test(sql);
+  return true;
+}
+
+/** How long a memoized read may be served without asking the database again (it's dropped sooner on any write). */
+const MEMO_TTL_MS = 55 * 60_000;
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const SYSTEM_FOLDERS = [
@@ -21,6 +37,47 @@ const SYSTEM_FOLDERS = [
 @Injectable()
 export class PostgresService implements OnModuleInit {
   public pool: Pool;
+
+  /**
+   * Bumped after every write this process makes. The API is the only writer
+   * (one instance), so a read memoized at the same version is still current.
+   * That lets what the open app and desktop app poll every few seconds
+   * (unread counts, "anything new?", the digest, who is signed in) be answered
+   * from memory while nothing changes, and Neon can suspend the database
+   * between bursts instead of being kept awake around the clock.
+   */
+  private version = 0;
+  private readonly memos = new Map<string, { version: number; at: number; value: Promise<unknown> }>();
+
+  get dataVersion(): number {
+    return this.version;
+  }
+
+  /** Call after writing through a client of your own (pool.connect()). */
+  noteWrite(): void {
+    this.version++;
+    this.memos.clear();
+  }
+
+  /**
+   * `load()`'s result for the current user and `key`, reused until anything is
+   * written (or MEMO_TTL_MS passes). Callers get their own copy.
+   */
+  async memo<T>(key: string, load: () => Promise<T>): Promise<T> {
+    const full = `${currentUser()?.id ?? "-"}|${key}`;
+    const hit = this.memos.get(full);
+    if (hit && hit.version === this.version && Date.now() - hit.at < MEMO_TTL_MS) {
+      return structuredClone((await hit.value) as T);
+    }
+    const version = this.version;
+    const value = load();
+    this.memos.set(full, { version, at: Date.now(), value });
+    value.catch(() => {
+      if (this.memos.get(full)?.value === value) this.memos.delete(full);
+    });
+    if (this.memos.size > 5000) this.memos.clear();
+    return structuredClone(await value);
+  }
 
   constructor() {
     this.pool = new Pool({
@@ -119,6 +176,8 @@ export class PostgresService implements OnModuleInit {
       throw error;
     } finally {
       client.release();
+      // After the commit (or rollback), so a read memoized meanwhile is dropped.
+      if (isWrite(text)) this.noteWrite();
     }
   }
 
@@ -128,6 +187,10 @@ export class PostgresService implements OnModuleInit {
    * input that picks another user's mail.
    */
   async systemQuery(text: string, params?: any[]) {
-    return this.pool.query(text, params);
+    try {
+      return await this.pool.query(text, params);
+    } finally {
+      if (isWrite(text)) this.noteWrite();
+    }
   }
 }

@@ -601,7 +601,12 @@ export class ChatAppsService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /** The open app polls this every few seconds, so it's memoized until something is written (PostgresService.memo). */
   async conversations(): Promise<ChatConversation[]> {
+    return this.pg.memo("chat:conversations", () => this.loadConversations());
+  }
+
+  private async loadConversations(): Promise<ChatConversation[]> {
     const accounts = new Map((await this.accounts()).map((a) => [`${a.provider}:${a.handle}`, a]));
     const rows = await this.storage.chatConversations();
     const threads = new Map((await this.storage.getThreads(rows.map((r) => r.latest.threadId))).map((t) => [t.id, t]));
