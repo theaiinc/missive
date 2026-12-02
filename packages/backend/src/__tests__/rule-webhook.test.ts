@@ -256,8 +256,6 @@ describe("WebhookService", () => {
     const wait = row.next_attempt_at.getTime() - Date.now();
     expect(wait).toBeGreaterThan(55_000);
     expect(wait).toBeLessThanOrEqual(60_000);
-    // The scheduler is told when to look for it (it doesn't ask the database every minute).
-    expect(service.nextRetryAt).toBe(row.next_attempt_at.getTime());
     // Not due yet: nothing is sent.
     expect(await service.attempt(row.id)).toBe("busy");
 
@@ -266,7 +264,11 @@ describe("WebhookService", () => {
     });
     for (let n = 2; n <= MAX_WEBHOOK_ATTEMPTS; n++) {
       row.next_attempt_at = new Date(0);
+      service.nextRetryAt = Number.POSITIVE_INFINITY; // as the scheduler's pass does
       expect(await service.attempt(row.id)).toBe(n < MAX_WEBHOOK_ATTEMPTS ? "retry" : "failed");
+      // The scheduler is told when to look again (it doesn't ask the database every minute).
+      if (n < MAX_WEBHOOK_ATTEMPTS) expect(service.nextRetryAt).toBe(row.next_attempt_at.getTime());
+      else expect(service.nextRetryAt).toBe(Number.POSITIVE_INFINITY);
     }
     expect(row).toMatchObject({ status: "failed", attempts: MAX_WEBHOOK_ATTEMPTS, raw: null });
     expect(fetchMock).toHaveBeenCalledTimes(MAX_WEBHOOK_ATTEMPTS);
