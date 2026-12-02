@@ -10,6 +10,7 @@ import { runAsUser } from "./request-context";
 import { CalendarService } from "./calendar/calendar.service";
 import { StorageService } from "./storage/storage.service";
 import { WebhookService } from "./webhook.service";
+import { BillFeedService } from "./bill-feed.service";
 import { lastActivity, workDue } from "./activity";
 
 /** Webhook retries are looked for every minute while there's been activity this recently. */
@@ -60,7 +61,8 @@ export class SyncScheduler implements OnModuleInit {
     private readonly users: UsersService,
     private readonly calendar: CalendarService,
     private readonly storage: StorageService,
-    private readonly webhooks: WebhookService
+    private readonly webhooks: WebhookService,
+    private readonly billFeed: BillFeedService
   ) {
     this.intervalMs = parseInt(process.env.AUTO_SYNC_INTERVAL_MS ?? "300000", 10);
     this.mailIntervalMs = parseInt(process.env.MAIL_SYNC_INTERVAL_MS ?? "60000", 10);
@@ -223,6 +225,13 @@ export class SyncScheduler implements OnModuleInit {
 
     // After all syncs, organize new missives and generate digest
     await this.runOrganizer();
+
+    // Bills to Bookkeeper's "Bills to review" (bill-feed.ts; off unless configured).
+    try {
+      await this.billFeed.run();
+    } catch (err) {
+      this.logger.error("Bill feed error:", safeError(err));
+    }
 
     // Periodically evaluate rules against pending missives
     // (catches missives that were classified after their initial sync)

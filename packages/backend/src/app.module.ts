@@ -10,6 +10,7 @@ import { SearchService } from "./search.service";
 import { ChatService } from "./chat.service";
 import { RuleService } from "./rule.service";
 import { WebhookService } from "./webhook.service";
+import { BillFeedService } from "./bill-feed.service";
 import { SyncService } from "./sync.service";
 import { ImapSyncService } from "./imap-sync.service";
 import { SyncScheduler } from "./sync-scheduler";
@@ -48,7 +49,7 @@ import { ChatAppsService } from "./chat-apps.service";
 @Module({
   imports: [EventEmitterModule.forRoot(), StorageModule],
   controllers: [AuthController, MailboxController, ReplyController, InviteController, AdminController, MissiveController, ConnectorController, FolderController, ChatController, RuleController, DigestController, SystemEventController, CalendarController, PushController, ApiTokensController, ApiTokenGrantController, SignatureController, ImagesController, AttachmentsController, ClientErrorsController, DraftsController, ChatAppsController, ChatHooksController],
-  providers: [UsersService, GroupsService, AdminAccess, MailboxService, MissiveService, SearchService, ChatService, RuleService, WebhookService, SyncService, ImapSyncService, SyncScheduler, ConnectorStore, OrganizerService, SystemEventService, EncryptionBackfillService, CalendarService, PushService, ApiTokensService, GmailSendService, ReplyService, SignatureService, ImagesService, DraftsService, ChatAppsService],
+  providers: [UsersService, GroupsService, AdminAccess, MailboxService, MissiveService, SearchService, ChatService, RuleService, WebhookService, BillFeedService, SyncService, ImapSyncService, SyncScheduler, ConnectorStore, OrganizerService, SystemEventService, EncryptionBackfillService, CalendarService, PushService, ApiTokensService, GmailSendService, ReplyService, SignatureService, ImagesService, DraftsService, ChatAppsService],
   exports: [MissiveService, SearchService, ChatService, RuleService, WebhookService, SyncService, ImapSyncService, ConnectorStore, OrganizerService, SystemEventService],
 })
 export class AppModule implements NestModule {
