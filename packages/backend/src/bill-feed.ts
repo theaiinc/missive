@@ -64,8 +64,15 @@ export function addressOf(sender: string | null | undefined): string {
 /** A repository notification ("[owner/repo] …", "Re: [owner/repo] …"): about code, never a bill. */
 const REPO_NOTIFICATION = /^((re|fwd?):\s*)*\[[\w.-]+\/[\w.-]+\]/i;
 
+/**
+ * Our own alert mail about bills (Argus's "[Argus] Billing · … overdue"): sending
+ * it back would make a new bill for every alert, which would alert again.
+ */
+const OWN_ALERT = /^((re|fwd?):\s*)*\[argus\]/i;
+
 export function isBillLike(mail: { subject?: string | null; senderAddress?: string | null; classification?: string | null }): boolean {
-  if (REPO_NOTIFICATION.test((mail.subject ?? "").trim())) return false;
+  const subject = (mail.subject ?? "").trim();
+  if (REPO_NOTIFICATION.test(subject) || OWN_ALERT.test(subject)) return false;
   if (mail.classification === "invoice") return true;
   if (BILL_WORDS.test(mail.subject ?? "")) return true;
   return BILLING_LOCAL.test(addressOf(mail.senderAddress));
@@ -125,7 +132,7 @@ export function billAmount(text: string): Money | undefined {
 }
 
 const REFERENCE =
-  /(?:invoice|receipt|order|hóa đơn|hoá đơn|bill)\s*(?:number|no\.?|num(?:ber)?|id|#|số)?\s*[:#]?\s*#?([A-Z0-9][A-Z0-9._/-]{3,40})/gi;
+  /(?:\b(?:invoice|receipt|order|bill)\b|hóa đơn|hoá đơn)\s*(?:number|no\.?|num(?:ber)?|id|#|số)?\s*[:#]?\s*#?([A-Z0-9][A-Z0-9._/-]{3,40})(?![A-Za-z0-9/])/gi;
 
 /** The invoice or receipt number, when the text names one (it must hold a digit). Checked before #numbers. */
 export function billReference(text: string): string | undefined {

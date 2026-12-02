@@ -32,6 +32,8 @@ describe("which mail is a bill", () => {
     // Repository notifications mention payments in code, not bills.
     expect(isBillLike({ subject: "Re: [valefront/site] Payment page names the company's bank", senderAddress: "notifications@github.com" })).toBe(false);
     expect(isBillLike({ subject: "[theaiinc/bookeeper] Invoice export (#12)" })).toBe(false);
+    // Argus's own billing alerts would loop back as new bills.
+    expect(isBillLike({ subject: "[Argus] Billing · GitHub: overdue (Aegis)", classification: "invoice" })).toBe(false);
     // "billing" inside a word is not the word.
     expect(isBillLike({ subject: "Rebillingual newsletter" })).toBe(false);
   });
@@ -66,6 +68,8 @@ describe("what is read from a bill", () => {
     expect(billReference("Your invoice HQCGVG-00003 is ready")).toBe("HQCGVG-00003");
     expect(billReference("Hóa đơn số 00002051")).toBe("00002051");
     expect(billReference("Your invoice is ready")).toBeUndefined();
+    // "bill" inside "billing", or a path in a link, is not an invoice number.
+    expect(billReference("Open https://console.cloud.google.com/billing/01EE89-25903E-E24F48/settings")).toBeUndefined();
     expect(billReference("Order ORD-1A2132C1C038089APayment received")).toBe("ORD-1A2132C1C038089A");
   });
 
