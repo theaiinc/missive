@@ -46,6 +46,14 @@ export class WebhookService {
   private readonly logger = new Logger(WebhookService.name);
   private readonly resolvers = new Map<string, RawResolver>();
 
+  /**
+   * When the earliest retry this process scheduled is due (ms since epoch), so
+   * the scheduler only asks the database for due deliveries when one can be
+   * (asking every minute kept it awake). 0 at startup: retries queued before a
+   * restart are looked for once; the scheduler also looks hourly regardless.
+   */
+  nextRetryAt = 0;
+
   constructor(private readonly pg: PostgresService) {}
 
   /** Lets a sync service fetch the raw source of its provider's stored mail (e.g. Gmail). */
@@ -227,6 +235,7 @@ export class WebhookService {
         WHERE id = $1`,
       [id, attempts, status, lastError, next.toISOString()],
     );
+    this.nextRetryAt = Math.min(this.nextRetryAt, next.getTime());
     this.logger.warn(`Webhook attempt ${attempts} failed (${tag}): ${lastError}; retrying at ${next.toISOString()}`);
     return "retry";
   }

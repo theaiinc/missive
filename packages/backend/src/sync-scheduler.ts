@@ -12,13 +12,11 @@ import { StorageService } from "./storage/storage.service";
 import { WebhookService } from "./webhook.service";
 import { lastActivity, workDue } from "./activity";
 
-/** Webhook retries are looked for every minute while there's been activity this recently. */
-const WEBHOOK_WARM_MS = 10 * 60_000;
-
 /**
  * Checks every connected account for new mail each minute, and runs the
- * slower work (files, calendars, the organizer and rules) 5 minutes after
- * something happened, or hourly when nothing does.
+ * slower work (files, calendars, the organizer and rules) a minute after
+ * something happened (every 5 minutes while it goes on), or hourly when
+ * nothing does.
  *
  * Neon suspends the database after 5 idle minutes, and used to never get
  * them: the scheduler read users and accounts every minute and wrote each
@@ -37,7 +35,7 @@ export class SyncScheduler implements OnModuleInit {
   private intervalHandle: ReturnType<typeof setInterval> | null = null;
   private mailHandle: ReturnType<typeof setInterval> | null = null;
 
-  /** How soon the slow work follows activity (ms). Default 5 minutes. */
+  /** How often the slow work runs while activity goes on (ms). Default 5 minutes. */
   private readonly intervalMs: number;
   /** How often the slow work runs when nothing happens (ms). Default 1 hour. */
   private readonly idleIntervalMs: number;
@@ -84,10 +82,10 @@ export class SyncScheduler implements OnModuleInit {
     }, 60_000);
 
     // Rule webhooks due a retry (queued in the database, so they survive a
-    // restart): each minute while there's activity, else with the hourly work.
+    // restart): when one this process scheduled is due, and hourly anyway.
     this.webhookHandle = setInterval(() => {
       const now = Date.now();
-      if (now - lastActivity() < WEBHOOK_WARM_MS || now - this.lastWebhookAt >= this.idleIntervalMs) void this.webhookPass();
+      if (now >= this.webhooks.nextRetryAt || now - this.lastWebhookAt >= this.idleIntervalMs) void this.webhookPass();
     }, 60_000);
 
     this.logger.log(
@@ -120,6 +118,8 @@ export class SyncScheduler implements OnModuleInit {
     if (this.webhookRunning) return;
     this.webhookRunning = true;
     this.lastWebhookAt = Date.now();
+    // Attempts that fail again during this pass set it anew.
+    this.webhooks.nextRetryAt = Number.POSITIVE_INFINITY;
     try {
       await this.forEachUser(async () => {
         try {
