@@ -61,7 +61,11 @@ export function addressOf(sender: string | null | undefined): string {
   return (text.match(/<([^>]+)>/)?.[1] ?? text).trim().toLowerCase();
 }
 
+/** A repository notification ("[owner/repo] …", "Re: [owner/repo] …"): about code, never a bill. */
+const REPO_NOTIFICATION = /^((re|fwd?):\s*)*\[[\w.-]+\/[\w.-]+\]/i;
+
 export function isBillLike(mail: { subject?: string | null; senderAddress?: string | null; classification?: string | null }): boolean {
+  if (REPO_NOTIFICATION.test((mail.subject ?? "").trim())) return false;
   if (mail.classification === "invoice") return true;
   if (BILL_WORDS.test(mail.subject ?? "")) return true;
   return BILLING_LOCAL.test(addressOf(mail.senderAddress));
@@ -126,15 +130,21 @@ const REFERENCE =
 /** The invoice or receipt number, when the text names one (it must hold a digit). Checked before #numbers. */
 export function billReference(text: string): string | undefined {
   for (const m of text.matchAll(REFERENCE)) {
-    const ref = m[1]!.replace(/[.\-/]+$/, "");
+    // Numbers are upper case and digits: stop where a lower-case word runs on ("…089APayment").
+    const ref = trimReference(m[1]!);
     if (/\d/.test(ref) && ref.length >= 4) return ref;
   }
   // "Your receipt from Anthropic #2785-3996-7944": a #number on its own.
   for (const m of text.matchAll(/#([A-Z0-9][A-Z0-9._/-]{3,40})/gi)) {
-    const ref = m[1]!.replace(/[.\-/]+$/, "");
+    const ref = trimReference(m[1]!);
     if (/\d/.test(ref)) return ref;
   }
   return undefined;
+}
+
+/** A reference up to where a capitalised word runs on into it, without trailing punctuation. */
+function trimReference(raw: string): string {
+  return raw.replace(/[A-Z][a-z].*$/, "").replace(/[.\-/]+$/, "");
 }
 
 /** Text of an HTML or plain body, enough to find a total and a number. */
