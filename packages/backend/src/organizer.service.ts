@@ -235,12 +235,14 @@ export class OrganizerService {
     return saved.rows.length > 0 ? rowToDigest(await openRow("digests", saved.rows[0])) : null;
   }
 
-  /** Get the latest digest */
+  /** The latest digest. Polled by the open app, so it's memoized until something is written (PostgresService.memo). */
   async getLatestDigest(): Promise<Digest | null> {
-    const { rows } = await this.pg.query(
-      "SELECT * FROM digests ORDER BY created_at DESC LIMIT 1"
-    );
-    return rows.length > 0 ? rowToDigest(await openRow("digests", rows[0])) : null;
+    return this.pg.memo("digests:latest", async () => {
+      const { rows } = await this.pg.query(
+        "SELECT * FROM digests ORDER BY created_at DESC LIMIT 1"
+      );
+      return rows.length > 0 ? rowToDigest(await openRow("digests", rows[0])) : null;
+    });
   }
 
   /** List recent digests */

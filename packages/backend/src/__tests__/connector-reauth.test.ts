@@ -33,7 +33,8 @@ function fakePg(initial: Partial<Row>) {
     throw new Error(`unexpected query: ${sql}`);
   });
   const tokens = () => JSON.parse(row.credentials);
-  return { pg: { query } as any, row, tokens };
+  // memo: no caching here (PostgresService.memo has its own tests).
+  return { pg: { query, memo: (_key: string, load: () => Promise<unknown>) => load() } as any, row, tokens };
 }
 
 const expired = { access_token: "old-access", refresh_token: "old-refresh", expiry_date: 1 };

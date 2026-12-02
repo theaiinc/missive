@@ -1,6 +1,8 @@
 import { Injectable } from "@nestjs/common";
 import { createHash } from "node:crypto";
 import { PostgresService } from "./postgres.service";
+import { currentUser } from "../request-context";
+import { noteActivity } from "../activity";
 import { openRow, openRows, seal, sealJson } from "./content-crypto";
 import type {
   Missive,
@@ -159,6 +161,8 @@ export class StorageService {
   }
 
   async saveMissive(missive: Missive): Promise<void> {
+    // New mail (or a chat message): the organizer and rules follow up soon (activity.ts).
+    noteActivity();
     await this.pg.query(
       `INSERT INTO missives (
         id, thread_id, channel, direction, provider, provider_message_id,
@@ -309,13 +313,31 @@ export class StorageService {
     };
   }
 
+  /**
+   * Mail stored after `since`. The open app (and the desktop app, for its
+   * notifications) asks this every 30 seconds, nearly always to hear "nothing":
+   * once the database said nothing came after some time, a later `since` gets
+   * the same answer from memory until anything is written.
+   */
   async getRecentMissives(since: string, limit = 10): Promise<Missive[]> {
+    const after = Date.parse(since);
+    const who = currentUser()?.id ?? "-";
+    const version = this.pg.dataVersion ?? NaN;
+    const quiet = this.quietSince.get(who);
+    if (quiet && quiet.version === version && Number.isFinite(after) && after >= quiet.since) return [];
     const { rows } = await this.pg.query(
       `SELECT ${MISSIVE_LIST_COLUMNS} FROM missives WHERE created_at > $1 ORDER BY created_at DESC LIMIT $2`,
       [since, limit],
     );
+    if (rows.length === 0 && Number.isFinite(after)) {
+      if (this.quietSince.size > 1000) this.quietSince.clear();
+      this.quietSince.set(who, { version, since: after });
+    }
     return (await openRows("missives", rows)).map(rowToMissive);
   }
+
+  /** Per user: getRecentMissives found nothing after `since` at this data version. */
+  private readonly quietSince = new Map<string, { version: number; since: number }>();
 
   // ── Threads ──
 
@@ -576,16 +598,19 @@ export class StorageService {
 
   // ── Folders ──
 
+  /** Polled by the open app for its unread counts, so it's memoized until something is written. */
   async listFolders(): Promise<(Folder & { missiveCount: number })[]> {
-    const { rows } = await this.pg.query(
-      // The sidebar shows how many are unread in each folder.
-      `SELECT f.*, COUNT(m.id) FILTER (WHERE m.status = 'unread')::int AS missive_count
-       FROM folders f
-       LEFT JOIN missives m ON m.folder = f.slug
-       GROUP BY f.owner_id, f.id
-       ORDER BY f.ord ASC`,
-    );
-    return rows.map(rowToFolder);
+    return this.pg.memo("folders", async () => {
+      const { rows } = await this.pg.query(
+        // The sidebar shows how many are unread in each folder.
+        `SELECT f.*, COUNT(m.id) FILTER (WHERE m.status = 'unread')::int AS missive_count
+         FROM folders f
+         LEFT JOIN missives m ON m.folder = f.slug
+         GROUP BY f.owner_id, f.id
+         ORDER BY f.ord ASC`,
+      );
+      return rows.map(rowToFolder);
+    });
   }
 
   async createFolder(data: {

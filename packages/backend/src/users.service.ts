@@ -111,9 +111,12 @@ export class UsersService {
     return (rowCount ?? 0) > 0;
   }
 
+  /** Asked on every signed-in request, so it's memoized until something is written (PostgresService.memo). */
   async byId(id: string): Promise<RequestUser | null> {
-    const { rows } = await this.pg.systemQuery(`SELECT id, email, name FROM users WHERE id = $1`, [id]);
-    return rows[0] ? rowToUser(rows[0]) : null;
+    return this.pg.memo(`users:byId:${id}`, async () => {
+      const { rows } = await this.pg.systemQuery(`SELECT id, email, name FROM users WHERE id = $1`, [id]);
+      return rows[0] ? rowToUser(rows[0]) : null;
+    });
   }
 
   /**
@@ -193,9 +196,12 @@ export class UsersService {
     for (const user of await this.all()) await this.pg.ensureUserFolders(user.id);
   }
 
+  /** Asked by the scheduler every minute, so it's memoized until something is written (PostgresService.memo). */
   async all(): Promise<RequestUser[]> {
-    const { rows } = await this.pg.systemQuery(`SELECT id, email, name FROM users ORDER BY created_at`);
-    return Promise.all(rows.map(rowToUser));
+    return this.pg.memo("users:all", async () => {
+      const { rows } = await this.pg.systemQuery(`SELECT id, email, name FROM users ORDER BY created_at`);
+      return Promise.all(rows.map(rowToUser));
+    });
   }
 
   async mailboxesOf(userId: string): Promise<Mailbox[]> {
@@ -322,6 +328,7 @@ export class UsersService {
       throw error;
     } finally {
       client.release();
+      this.pg.noteWrite();
     }
     return { token, expiresAt };
   }
@@ -377,6 +384,7 @@ export class UsersService {
       throw error;
     } finally {
       client.release();
+      this.pg.noteWrite();
     }
   }
 }
