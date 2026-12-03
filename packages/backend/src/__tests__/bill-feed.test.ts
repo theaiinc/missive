@@ -25,6 +25,10 @@ describe("which mail is a bill", () => {
     expect(isBillLike({ subject: "Thông báo hóa đơn tiền điện tháng 11" })).toBe(true);
     expect(isBillLike({ subject: "Hoa don dien tu so 00002051" })).toBe(true);
     expect(isBillLike({ subject: "We could not charge your card" })).toBe(true);
+    // The accountant's e-invoices say only "HĐĐT" and come from hoadon_…@.
+    expect(isBillLike({ subject: "CÔNG TY TNHH TƯ VẤN - THƯƠNG MẠI KHÁNH LINH GỬI HĐĐT (Ngày 09/07/2026, số 00024219)" })).toBe(true);
+    expect(isBillLike({ subject: "Thông tin đơn hàng", senderAddress: "hoadon_khanhlinh@win-tech.vn" })).toBe(true);
+    expect(isBillLike({ subject: "[TIKTAK COWORKING SPACE ĐÀ NẴNG] THÔNG BÁO THANH TOÁN TIỀN THUÊ DỊCH VỤ - THE AI" })).toBe(true);
     expect(isBillLike({ subject: "Monthly statement", senderAddress: "x@y.z" })).toBe(true);
     expect(isBillLike({ subject: "Your November summary", senderAddress: "Google Payments <payments-noreply@google.com>" })).toBe(true);
     expect(isBillLike({ subject: "Lunch on Friday?", senderAddress: "an@example.com" })).toBe(false);
@@ -45,6 +49,8 @@ describe("which mail is a bill", () => {
     expect(providerGuess("payments-noreply@google.com", "Your Google Workspace invoice")).toBe("google-workspace");
     expect(providerGuess("payments-noreply@google.com", "Something else")).toBeUndefined();
     expect(providerGuess("x@evilgithub.com", "x")).toBeUndefined();
+    expect(providerGuess("sales_dn@lotushospitality.vn", "x")).toBe("office");
+    expect(providerGuess("hoadon_khanhlinh@win-tech.vn", "x")).toBe("office");
     expect(addressOf("Neon <billing@neon.tech>")).toBe("billing@neon.tech");
   });
 });

@@ -51,10 +51,13 @@ export function billFeedConfig(env: Env = process.env): BillFeedConfig | null {
 
 /** Words that make a subject a bill (English and Vietnamese, with and without accents). */
 const BILL_WORDS =
-  /\b(invoice|invoices|receipt|payment|payments|charge|charged|billing|bill|statement|amount due|past due|overdue)\b|hóa đơn|hoá đơn|hoa don|biên lai|bien lai|thanh toán|thanh toan/i;
+  /\b(invoice|invoices|receipt|payment|payments|charge|charged|billing|bill|statement|amount due|past due|overdue)\b|hóa đơn|hoá đơn|hoa don|biên lai|bien lai|thanh toán|thanh toan|\bHĐĐT\b|\bHDDT\b/i;
 
-/** Mailboxes that only ever send bills: billing@…, invoice@…, payments-noreply@google.com. */
-const BILLING_LOCAL = /^(billing|bills|invoice|invoices|invoicing|receipts?|payments?|payments-noreply|accounts?-?payable|ar)(\+[^@]*)?@/i;
+/**
+ * Mailboxes that only ever send bills: billing@…, invoice@…, payments-noreply@google.com,
+ * and Vietnamese e-invoice senders (hoadon@…, hoadon_khanhlinh@…).
+ */
+const BILLING_LOCAL = /^(billing|bills|invoice|invoices|invoicing|receipts?|payments?|payments-noreply|accounts?-?payable|ar|hoadon(?:[._-][\w.-]*)?)(\+[^@]*)?@/i;
 
 export function addressOf(sender: string | null | undefined): string {
   const text = (sender ?? "").trim();
@@ -89,6 +92,10 @@ const PROVIDER_DOMAINS: Array<[string, string]> = [
   ["wavespeed.ai", "wavespeed"],
   ["apple.com", "apple"],
   ["shopify.com", "shopify"],
+  // Office costs: the Tiktak virtual office (Lotus Hospitality) and the
+  // accountant (Khánh Linh / W Group, e-invoices sent through Win Tech).
+  ["lotushospitality.vn", "office"],
+  ["win-tech.vn", "office"],
 ];
 
 export function providerGuess(senderAddress: string, subject: string): string | undefined {
