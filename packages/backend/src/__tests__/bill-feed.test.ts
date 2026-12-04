@@ -50,7 +50,7 @@ describe("which mail is a bill", () => {
     expect(providerGuess("payments-noreply@google.com", "Something else")).toBeUndefined();
     expect(providerGuess("x@evilgithub.com", "x")).toBeUndefined();
     expect(providerGuess("sales_dn@lotushospitality.vn", "x")).toBe("office");
-    expect(providerGuess("hoadon_khanhlinh@win-tech.vn", "x")).toBe("office");
+    expect(providerGuess("hoadon_khanhlinh@win-tech.vn", "x")).toBe("accounting");
     expect(addressOf("Neon <billing@neon.tech>")).toBe("billing@neon.tech");
   });
 });

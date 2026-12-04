@@ -92,10 +92,10 @@ const PROVIDER_DOMAINS: Array<[string, string]> = [
   ["wavespeed.ai", "wavespeed"],
   ["apple.com", "apple"],
   ["shopify.com", "shopify"],
-  // Office costs: the Tiktak virtual office (Lotus Hospitality) and the
-  // accountant (Khánh Linh / W Group, e-invoices sent through Win Tech).
+  // The Tiktak virtual office (Lotus Hospitality), and the accountant
+  // (Khánh Linh / W Group, e-invoices sent through Win Tech).
   ["lotushospitality.vn", "office"],
-  ["win-tech.vn", "office"],
+  ["win-tech.vn", "accounting"],
 ];
 
 export function providerGuess(senderAddress: string, subject: string): string | undefined {
