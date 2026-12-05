@@ -42,9 +42,43 @@ export type SocialAccount = {
    * pageId/username: an Instagram account's linked Facebook Page and its handle.
    * quota*: a YouTube channel's YouTube Data API units today (the Pacific day), and,
    * after Google said the quota is spent, when calls start again.
+   * subscription… and grantExpiresAt: a LinkedIn Page's webhook subscription health (its end is
+   * webhookExpiresAt) and when LinkedIn's yearly re-sign-in is due.
    */
-  state: { quotaDay?: string; quotaUsed?: number; quotaLimit?: number; quotaBlockedUntil?: string | null; pageId?: string; username?: string | null };
+  state: {
+    quotaDay?: string;
+    quotaUsed?: number;
+    quotaLimit?: number;
+    quotaBlockedUntil?: string | null;
+    pageId?: string;
+    username?: string | null;
+    subscriptionStatus?: "active" | "expiring" | "error" | "not_configured" | null;
+    subscriptionCheckedAt?: string | null;
+    subscriptionError?: string | null;
+    grantExpiresAt?: string | null;
+  };
 };
+
+const shortDate = (iso: string) => new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+
+/**
+ * A LinkedIn Page's webhook subscription for Settings: until when LinkedIn
+ * sends its comments, or why it doesn't (comments are then polled every 30
+ * minutes). `warn` when it needs someone: failing, or ending within 14 days.
+ * Null for other platforms, or before the first check.
+ */
+export function webhookLabel(account: Pick<SocialAccount, "platform" | "state" | "webhookExpiresAt">, now = Date.now()): { text: string; warn: boolean } | null {
+  if (account.platform !== "linkedin") return null;
+  const { subscriptionStatus: status, subscriptionError, grantExpiresAt } = account.state ?? {};
+  const until = account.webhookExpiresAt;
+  const reconnectBy = grantExpiresAt && Date.parse(grantExpiresAt) - now < 14 * 86_400_000 ? ` Reconnect before ${shortDate(grantExpiresAt)} (LinkedIn asks every year).` : "";
+  if (status === "not_configured") return { text: "Webhook not set up on this server; comments are checked every 30 minutes.", warn: false };
+  if (status === "error") return { text: `Webhook subscription failed: ${subscriptionError ?? "unknown error"}. Comments are checked every 30 minutes.`, warn: true };
+  if (!until) return status ? { text: "Webhook subscription pending.", warn: false } : null;
+  if (Date.parse(until) <= now) return { text: `Webhook subscription ended ${shortDate(until)}. Reconnect the Page.`, warn: true };
+  const soon = status === "expiring" || Date.parse(until) - now < 14 * 86_400_000;
+  return { text: `Webhook subscription until ${shortDate(until)}.${reconnectBy || (soon ? " Reconnect the Page to renew it." : "")}`, warn: soon || !!reconnectBy };
+}
 
 /** A YouTube channel's quota for Settings: "1,234 of 10,000 units today", and how full it is. Null for other platforms. */
 export function quotaLabel(account: Pick<SocialAccount, "platform" | "state">, now = Date.now()): { text: string; ratio: number; exhausted: boolean } | null {
@@ -97,6 +131,8 @@ export function textLimit(platform: SocialPlatform, kind: "reply" | "dm" | "priv
   // Instagram DMs are 1000 bytes of UTF-8 (the server counts bytes; accented text fits fewer characters).
   if (platform === "instagram") return kind === "reply" ? 2200 : 1000;
   if (platform === "youtube") return 10_000;
+  // LinkedIn comments (UNVERIFIED: the commonly cited limit; the server enforces the same).
+  if (platform === "linkedin") return 1250;
   return undefined;
 }
 
@@ -227,6 +263,11 @@ export function lastSeenId(messages: Pick<Missive, "id" | "direction" | "receive
   let seen: string | null = null;
   for (const m of messages) if (m.direction === "outbound" && Date.parse(m.receivedAt) <= readAt) seen = m.id;
   return seen;
+}
+
+/** Whether a message can be deleted: LinkedIn deletes only the Page's own comments (the API deletes as the organization). */
+export function canDeleteMessage(platform: SocialPlatform, direction: "inbound" | "outbound"): boolean {
+  return platform !== "linkedin" || direction === "outbound";
 }
 
 /** Short relative time for lists. */

@@ -27,6 +27,7 @@ import { cn } from "@/lib/utils";
 import {
   PLATFORM_NAMES,
   PLATFORM_STYLE,
+  canDeleteMessage,
   canPrivateReply,
   lastSeenId,
   messagingWindow,
@@ -147,7 +148,7 @@ function Inbox({ teamId, inbox, activeId, members }: { teamId: string; inbox: So
           ))}
         </section>
       ))}
-      {empty && <p className="p-6 text-sm text-muted-foreground">Nothing waiting. New comments show up here within seconds (YouTube's within about 5 minutes).</p>}
+      {empty && <p className="p-6 text-sm text-muted-foreground">Nothing waiting. New comments show up here within seconds (YouTube's within about 5 minutes; LinkedIn's within 30 minutes when its webhook isn't set up).</p>}
     </div>
   );
 }
@@ -180,11 +181,14 @@ function Message({ m, accountName, members, can, act }: { m: SocialMessage; acco
   const youtube = m.provider === "youtube";
   const deleted = m.status === "deleted";
   const by = m.sentBy ? members.get(m.sentBy) : undefined;
+  // LinkedIn deletes only the Page's own comments (and names no commenters).
+  const linkedin = m.provider === "linkedin";
+  const showDelete = can("delete") && (ours ? linkedin : canDeleteMessage(m.provider as SocialPlatform, "inbound"));
   return (
     <div className={cn("group flex", ours ? "justify-end" : "justify-start")}>
       <div className={cn("max-w-[80%] rounded-lg px-3 py-2 text-sm", ours ? "bg-primary text-primary-foreground" : "bg-muted text-foreground", (m.hidden || deleted) && "opacity-60")}>
         <div className="mb-0.5 flex items-center gap-2 text-[11px] opacity-80">
-          <span className="font-medium">{ours ? accountName : (m.from.name ?? "Someone")}</span>
+          <span className="font-medium">{ours ? accountName : (m.from.name ?? (linkedin ? "LinkedIn member" : "Someone"))}</span>
           {ours && by && <span>· {by.name ?? by.email}</span>}
           <time dateTime={m.receivedAt}>{when(m.receivedAt)}</time>
           {m.hidden && <span className="rounded bg-background/40 px-1">{youtube ? "held for review" : "hidden"}</span>}
@@ -205,14 +209,14 @@ function Message({ m, accountName, members, can, act }: { m: SocialMessage; acco
             )}
           </div>
         ) : null}
-        {!ours && !deleted && (
+        {!deleted && (!ours || showDelete) && (
           <div className="mt-1 hidden gap-1 group-hover:flex group-focus-within:flex">
-            {can("like") && !m.liked && (
+            {!ours && can("like") && !m.liked && (
               <button type="button" className="rounded p-0.5 hover:bg-background/40" aria-label="Like as the account" onClick={() => act("like", { messageId: m.providerMessageId })}>
                 <Heart className="h-3.5 w-3.5" />
               </button>
             )}
-            {can("hide") && (
+            {!ours && can("hide") && (
               <button
                 type="button"
                 className="rounded p-0.5 hover:bg-background/40"
@@ -222,13 +226,17 @@ function Message({ m, accountName, members, can, act }: { m: SocialMessage; acco
                 {m.hidden ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
               </button>
             )}
-            {can("delete") && (
+            {showDelete && (
               <button
                 type="button"
                 className="rounded p-0.5 hover:bg-background/40"
-                aria-label={youtube ? "Remove the comment from the video" : "Delete the comment"}
+                aria-label={youtube ? "Remove the comment from the video" : linkedin ? "Delete the Page's comment" : "Delete the comment"}
                 onClick={() => {
-                  const ask = youtube ? "Remove this comment from the video? YouTube rejects it; this can't be undone." : "Delete this comment on the platform? This can't be undone.";
+                  const ask = youtube
+                    ? "Remove this comment from the video? YouTube rejects it; this can't be undone."
+                    : linkedin
+                      ? "Delete the Page's comment on LinkedIn? This can't be undone."
+                      : "Delete this comment on the platform? This can't be undone.";
                   if (window.confirm(ask)) act("delete", { messageId: m.providerMessageId });
                 }}
               >

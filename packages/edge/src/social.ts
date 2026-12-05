@@ -2,10 +2,13 @@
 import { DataCipher } from "../../core/src/crypto";
 
 /**
- * Social webhooks (Meta first: Facebook Page, Messenger, Instagram).
+ * Social webhooks: Meta (Facebook Page, Messenger, Instagram) and LinkedIn
+ * (a company Page's ORGANIZATION_SOCIAL_ACTION_NOTIFICATIONS).
  *
- *   POST /hooks/social/meta
- *     1. verify X-Hub-Signature-256 (HMAC-SHA256 of the raw body, META_APP_SECRET)
+ *   POST /hooks/social/meta | /hooks/social/linkedin
+ *     1. verify the signature: Meta's X-Hub-Signature-256 (HMAC-SHA256 of the
+ *        raw body, META_APP_SECRET); LinkedIn's X-LI-Signature (HMAC-SHA256 of
+ *        "hmacsha256=" + the raw body, LINKEDIN_CLIENT_SECRET)
  *     2. keep the event, encrypted, in R2 social/pending/<id>.json; answer 200 at once
  *     3. hand it to the API (/internal/social-events, INBOUND_SECRET) after
  *        answering; on success move it to social/done/ (a 400 goes to social/rejected/)
@@ -23,10 +26,14 @@ export interface SocialEnv {
   META_APP_SECRET?: string;
   /** The Verify Token typed into the Meta app's webhook settings (hub.verify_token). */
   META_VERIFY_TOKEN?: string;
+  /** The LinkedIn app's Client Secret: answers LinkedIn's challenge and signs every notification. */
+  LINKEDIN_CLIENT_SECRET?: string;
 }
 
+export type SocialSource = "meta" | "linkedin";
+
 /** Hands one event to the API; resolves to its answer, rejects when it can't be reached. */
-export type ForwardEvent = (body: Uint8Array<ArrayBuffer>, id: string, platform: "meta") => Promise<Response>;
+export type ForwardEvent = (body: Uint8Array<ArrayBuffer>, id: string, platform: SocialSource) => Promise<Response>;
 
 export const PENDING = "social/pending/";
 export const DONE = "social/done/";
@@ -79,6 +86,52 @@ export function metaHandshake(url: URL, verifyToken: string | undefined): Respon
   return text(challenge, 200);
 }
 
+/** Lowercase hex of HMAC-SHA256(key, message). */
+async function hmacHex(key: string, message: Uint8Array<ArrayBuffer>): Promise<string> {
+  const k = await crypto.subtle.importKey("raw", te.encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", k, message));
+  return Array.from(mac, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** The prefix LinkedIn signs in front of the body (it is not in the header). */
+const LI_SIGNED_PREFIX = te.encode("hmacsha256=");
+
+/**
+ * X-LI-Signature: lowercase hex HMAC-SHA256 (key: the app's Client Secret) of
+ * "hmacsha256=" followed by the raw body
+ * (learn.microsoft.com/linkedin/shared/api-guide/webhook-validation). The
+ * header carries only the hex. Because the docs' wording has been read both
+ * ways, a header that itself starts with "hmacsha256=" is accepted too, and so
+ * is a MAC over the bare body (UNVERIFIED live which LinkedIn sends; every
+ * variant still needs the secret). crypto.subtle.verify compares in constant time.
+ */
+export async function verifyLinkedInSignature(secret: string | undefined, raw: ArrayBuffer | Uint8Array, header: string | null): Promise<boolean> {
+  if (!secret || !header) return false;
+  const signature = fromHex(header.trim().replace(/^hmacsha256=/i, ""));
+  if (!signature) return false;
+  const key = await crypto.subtle.importKey("raw", te.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+  const body = new Uint8Array(raw);
+  const prefixed = new Uint8Array(LI_SIGNED_PREFIX.byteLength + body.byteLength);
+  prefixed.set(LI_SIGNED_PREFIX, 0);
+  prefixed.set(body, LI_SIGNED_PREFIX.byteLength);
+  if (await crypto.subtle.verify("HMAC", key, signature, prefixed)) return true;
+  return crypto.subtle.verify("HMAC", key, signature, body);
+}
+
+/**
+ * GET: LinkedIn's endpoint validation (on registration, then every 2 hours;
+ * it must answer within 3 seconds or, after 3 failures, the webhook is
+ * blocked). Answers {challengeCode, challengeResponse} where
+ * challengeResponse = lowercase hex HMAC-SHA256(Client Secret, challengeCode).
+ */
+export async function linkedinChallenge(url: URL, secret: string | undefined): Promise<Response> {
+  if (!secret) return text("Not configured", 503);
+  const challengeCode = url.searchParams.get("challengeCode") ?? "";
+  if (!/^[\w-]{1,128}$/.test(challengeCode)) return text("Bad challenge", 400);
+  const challengeResponse = await hmacHex(secret, te.encode(challengeCode));
+  return new Response(JSON.stringify({ challengeCode, challengeResponse }), { status: 200, headers: { "content-type": "application/json" } });
+}
+
 const aad = (id: string) => `social/${id}`;
 const pendingKey = (id: string) => `${PENDING}${id}.json`;
 
@@ -101,6 +154,34 @@ export async function metaWebhook(
     console.warn("Meta webhook with a bad signature", { bytes: raw.byteLength });
     return text("Bad signature", 401);
   }
+  return keep(env, raw, "meta", forward, waitUntil);
+}
+
+/**
+ * POST: verifies, keeps and acknowledges one LinkedIn notification batch
+ * (LinkedIn retries a failed delivery every 5 minutes for 8 hours; the API
+ * dedupes on notificationId).
+ */
+export async function linkedinWebhook(
+  request: Request,
+  env: SocialEnv,
+  forward: ForwardEvent,
+  waitUntil: (p: Promise<unknown>) => void,
+): Promise<Response> {
+  if (!env.LINKEDIN_CLIENT_SECRET) return text("Not configured", 503);
+  const length = Number(request.headers.get("content-length") ?? 0);
+  if (length > MAX_BODY) return text("Too large", 413);
+  const raw = new Uint8Array(await request.arrayBuffer());
+  if (raw.byteLength > MAX_BODY) return text("Too large", 413);
+  if (!(await verifyLinkedInSignature(env.LINKEDIN_CLIENT_SECRET, raw, request.headers.get("x-li-signature")))) {
+    console.warn("LinkedIn webhook with a bad signature", { bytes: raw.byteLength });
+    return text("Bad signature", 401);
+  }
+  return keep(env, raw, "linkedin", forward, waitUntil);
+}
+
+/** Keeps a verified event in R2 (encrypted), answers 200 and hands it over after the answer. */
+async function keep(env: SocialEnv, raw: Uint8Array<ArrayBuffer>, platform: SocialSource, forward: ForwardEvent, waitUntil: (p: Promise<unknown>) => void): Promise<Response> {
   const id = crypto.randomUUID();
   // Encrypted at rest like inbound mail, bound to the event id (not the key,
   // so it still opens after moving to done/). Throws if the key is missing:
@@ -108,7 +189,7 @@ export async function metaWebhook(
   const sealed = await DataCipher.fromSecret(env.MISSIVE_DATA_KEY).encryptBytes(SCOPE, aad(id), raw);
   await env.INBOUND.put(pendingKey(id), sealed, {
     httpMetadata: { contentType: "application/octet-stream" },
-    customMetadata: { encryption: "mv1", scope: SCOPE, platform: "meta" },
+    customMetadata: { encryption: "mv1", scope: SCOPE, platform },
   });
   waitUntil(deliverSocialEvent(env, forward, id).catch((e) => console.error("Social event hand-over failed", { id, reason: reason(e) })));
   return text("OK", 200);
@@ -121,7 +202,8 @@ export async function deliverSocialEvent(env: SocialEnv, forward: ForwardEvent, 
   const object = await env.INBOUND.get(pendingKey(id));
   if (!object) return "missing";
   const sealed = new Uint8Array(await object.arrayBuffer());
-  const platform = "meta" as const;
+  // Events kept before LinkedIn existed carry no platform: they're Meta's.
+  const platform: SocialSource = object.customMetadata?.platform === "linkedin" ? "linkedin" : "meta";
   const raw = new Uint8Array(await DataCipher.fromSecret(env.MISSIVE_DATA_KEY).decryptBytes(SCOPE, aad(id), sealed));
   let response: Response;
   try {

@@ -23,7 +23,11 @@
   // Meta app has the Instagram permissions) to connect Pages' linked Instagram
   // accounts too, YOUTUBE_CLIENT_ID (a var) and YOUTUBE_CLIENT_SECRET (a secret), the
   // Google OAuth client of YouTube's own Cloud project, to connect YouTube channels
-  // (redirect https://missive.theaiinc.com/api/v1/social/youtube/callback), and, optionally, ARGUS_URL,
+  // (redirect https://missive.theaiinc.com/api/v1/social/youtube/callback), LINKEDIN_CLIENT_ID and
+  // LINKEDIN_APP_ID (vars) and LINKEDIN_CLIENT_SECRET (a secret, which the Worker also uses
+  // for LinkedIn's webhook challenge and X-LI-Signature at /hooks/social/linkedin) to
+  // connect LinkedIn company Pages (redirect https://missive.theaiinc.com/api/v1/social/linkedin/callback),
+  // and, optionally, ARGUS_URL,
   // ARGUS_CLIENT_ID and ARGUS_CLIENT_SECRET for Argus call tracking.
   // The organizer and chat assistant run on Workers AI through /internal/ai (src/ai.ts).
   // Deploy: pnpm --filter @theaiinc/missive-edge run deploy (needs Docker).

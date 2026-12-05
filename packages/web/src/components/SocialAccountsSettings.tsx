@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { apiJson } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { groupAccounts, quotaLabel, when, type SocialAccount } from "@/lib/social";
+import { groupAccounts, quotaLabel, webhookLabel, when, type SocialAccount } from "@/lib/social";
 import { PlatformBadge, useTeams } from "@/pages/Social";
 
 const post = (url: string, body: unknown) => apiJson<any>(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -16,6 +16,7 @@ const post = (url: string, body: unknown) => apiJson<any>(url, { method: "POST",
 const PICKERS = {
   meta: { path: "meta", list: "pages", ids: "pageIds", noun: ["Page", "Pages"], provider: "Facebook", after: "Recent comments are coming in." },
   youtube: { path: "youtube", list: "channels", ids: "channelIds", noun: ["channel", "channels"], provider: "Google", after: "Comments from the last 14 days come in over the next few minutes." },
+  linkedin: { path: "linkedin", list: "organizations", ids: "organizationIds", noun: ["Page", "Pages"], provider: "LinkedIn", after: "Comments from the last 14 days come in over the next few minutes." },
 } as const;
 
 /** After Facebook's or Google's sign-in: pick which of the shared Pages or channels join the team inbox. */
@@ -83,8 +84,8 @@ function TeamAccounts({ teamId, canModerate }: { teamId: string; canModerate: bo
     queryKey: ["social-accounts", teamId],
     queryFn: () => apiJson(`/api/v1/social/teams/${encodeURIComponent(teamId)}/accounts`),
   });
-  const [connecting, setConnecting] = useState<"meta" | "youtube" | null>(null);
-  const connect = (kind: "meta" | "youtube", provider: string) => {
+  const [connecting, setConnecting] = useState<"meta" | "youtube" | "linkedin" | null>(null);
+  const connect = (kind: "meta" | "youtube" | "linkedin", provider: string) => {
     setConnecting(kind);
     void post(`/api/v1/social/teams/${encodeURIComponent(teamId)}/${kind}/authorize`, {})
       .then(({ url }: { url: string }) => window.location.assign(url))
@@ -99,6 +100,7 @@ function TeamAccounts({ teamId, canModerate }: { teamId: string; canModerate: bo
         <ul className="divide-y divide-border rounded-md border border-border">
           {groupAccounts(accounts).map(({ account: a, under }) => {
             const quota = quotaLabel(a);
+            const webhook = webhookLabel(a);
             return (
               <li key={a.id} className={cn("flex items-center gap-2 px-3 py-2 text-sm", under && "pl-8")}>
                 <PlatformBadge platform={a.platform} />
@@ -111,6 +113,14 @@ function TeamAccounts({ teamId, canModerate }: { teamId: string; canModerate: bo
                         <span className={cn("block h-full", quota.exhausted ? "bg-destructive" : quota.ratio > 0.8 ? "bg-amber-500" : "bg-primary")} style={{ width: `${Math.round(quota.ratio * 100)}%` }} />
                       </span>
                       <span className={cn(quota.exhausted && "text-destructive")}>{quota.text}</span>
+                    </span>
+                  )}
+                  {webhook && (
+                    <span
+                      className={cn("mt-1 block text-xs", webhook.warn ? "text-destructive" : "text-muted-foreground")}
+                      title="LinkedIn sends the Page's comments to Missive while this subscription lasts. Missive renews it before it ends; it can't outlast the admin's sign-in, which LinkedIn ends after a year."
+                    >
+                      {webhook.text}
                     </span>
                   )}
                 </span>
@@ -153,11 +163,15 @@ function TeamAccounts({ teamId, canModerate }: { teamId: string; canModerate: bo
             {connecting === "youtube" ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : <Plus className="mr-1 h-3.5 w-3.5" />}
             Connect a YouTube channel
           </Button>
+          <Button variant="outline" size="sm" disabled={!!connecting} onClick={() => connect("linkedin", "LinkedIn")}>
+            {connecting === "linkedin" ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : <Plus className="mr-1 h-3.5 w-3.5" />}
+            Connect a LinkedIn Page
+          </Button>
         </div>
       )}
       {canModerate && (
         <p className="text-xs text-muted-foreground">
-          A Page joins for its comments and its Messenger messages, if you allow messaging when Facebook asks. If Instagram is enabled on this server, the Instagram professional account linked to the Page joins too, for its comments and DMs. A YouTube channel joins for its videos' comments, checked every 5 minutes within YouTube's daily quota.
+          A Page joins for its comments and its Messenger messages, if you allow messaging when Facebook asks. If Instagram is enabled on this server, the Instagram professional account linked to the Page joins too, for its comments and DMs. A YouTube channel joins for its videos' comments, checked every 5 minutes within YouTube's daily quota. A LinkedIn Page joins for its posts' comments; connect it as one of the Page's admins (LinkedIn asks again after a year).
         </p>
       )}
       {!canModerate && <p className="text-xs text-muted-foreground">Only the group's owner and moderators connect accounts.</p>}
@@ -174,6 +188,7 @@ export function SocialAccountsSettings() {
   const [name, setName] = useState("");
   const pick = params.get("social_pick");
   const youtubePick = params.get("youtube_pick");
+  const linkedinPick = params.get("linkedin_pick");
   const error = params.get("social_error");
 
   useEffect(() => {
@@ -188,6 +203,7 @@ export function SocialAccountsSettings() {
     const next = new URLSearchParams(params);
     next.delete("social_pick");
     next.delete("youtube_pick");
+    next.delete("linkedin_pick");
     setParams(next, { replace: true });
     void queryClient.invalidateQueries({ queryKey: ["social-accounts"] });
   };
@@ -202,6 +218,7 @@ export function SocialAccountsSettings() {
       </div>
       {pick && <PagePicker state={pick} onDone={clearPick} />}
       {youtubePick && <PagePicker state={youtubePick} kind="youtube" onDone={clearPick} />}
+      {linkedinPick && <PagePicker state={linkedinPick} kind="linkedin" onDone={clearPick} />}
       {data?.teams.map((t) => (
         <div key={t.id} className="space-y-2">
           <p className="text-sm font-medium">

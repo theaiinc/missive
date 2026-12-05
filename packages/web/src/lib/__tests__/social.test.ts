@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  canDeleteMessage,
   canPrivateReply,
   formatRemaining,
   groupAccounts,
@@ -10,6 +11,7 @@ import {
   textLimit,
   threadActions,
   unreadCount,
+  webhookLabel,
   windowLabel,
   type SocialAccount,
   type SocialInbox,
@@ -157,5 +159,34 @@ describe("YouTube in the UI", () => {
   it("caps YouTube comments at 10,000 characters and keeps reply, hide and delete on comment threads", () => {
     expect(textLimit("youtube", "reply")).toBe(10_000);
     expect(threadActions(["reply", "comment", "hide", "delete"], "comment")).toEqual(["reply", "comment", "hide", "delete"]);
+  });
+});
+
+describe("LinkedIn in the UI", () => {
+  const li = (state: SocialAccount["state"], webhookExpiresAt: string | null = null) => ({ platform: "linkedin" as const, state, webhookExpiresAt });
+  const days = (d: number) => new Date(NOW + d * 86_400_000).toISOString();
+
+  it("shows until when the webhook subscription runs", () => {
+    expect(webhookLabel(li({ subscriptionStatus: "active", grantExpiresAt: days(300) }, days(300)), NOW)).toEqual({ text: `Webhook subscription until ${new Date(days(300)).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" })}.`, warn: false });
+  });
+
+  it("warns when it ends soon, has ended, or failed, and asks for the yearly reconnect in time", () => {
+    expect(webhookLabel(li({ subscriptionStatus: "expiring", grantExpiresAt: days(5) }, days(5)), NOW)).toMatchObject({ warn: true, text: expect.stringMatching(/Reconnect before .*every year/) });
+    expect(webhookLabel(li({ subscriptionStatus: "active" }, days(-1)), NOW)).toMatchObject({ warn: true, text: expect.stringMatching(/ended.*Reconnect/) });
+    expect(webhookLabel(li({ subscriptionStatus: "error", subscriptionError: "Not enough permissions" }), NOW)).toMatchObject({ warn: true, text: expect.stringMatching(/failed: Not enough permissions/) });
+  });
+
+  it("says when the server has no webhook (polling only), and shows nothing for other platforms or before the first check", () => {
+    expect(webhookLabel(li({ subscriptionStatus: "not_configured" }), NOW)).toMatchObject({ warn: false, text: expect.stringMatching(/every 30 minutes/) });
+    expect(webhookLabel(li({}), NOW)).toBeNull();
+    expect(webhookLabel({ platform: "youtube", state: {}, webhookExpiresAt: days(3) }, NOW)).toBeNull();
+  });
+
+  it("caps comments at 1,250 characters, and deletes only the Page's own comments", () => {
+    expect(textLimit("linkedin", "reply")).toBe(1250);
+    expect(threadActions(["reply", "comment", "delete"], "comment")).toEqual(["reply", "comment", "delete"]);
+    expect(canDeleteMessage("linkedin", "outbound")).toBe(true);
+    expect(canDeleteMessage("linkedin", "inbound")).toBe(false);
+    expect(canDeleteMessage("facebook", "inbound")).toBe(true);
   });
 });
