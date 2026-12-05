@@ -1,0 +1,59 @@
+import { describe, expect, it } from "vitest";
+import { canPrivateReply, formatRemaining, messagingWindow, newClientKey, unreadCount, windowLabel, type SocialInbox } from "../social";
+
+const NOW = Date.parse("2026-12-05T12:00:00Z");
+const hoursAgo = (h: number) => new Date(NOW - h * 3_600_000).toISOString();
+
+describe("messaging window timer", () => {
+  it("is open for 24 h after the person's last message", () => {
+    const w = messagingWindow("dm", hoursAgo(20), NOW);
+    expect(w).toMatchObject({ state: "open", remainingMs: 4 * 3_600_000 });
+    expect(windowLabel(w)).toBe("4h 0m left to reply");
+  });
+
+  it("allows only a human agent reply between 24 h and 7 days", () => {
+    const w = messagingWindow("dm", hoursAgo(30), NOW);
+    expect(w.state).toBe("human_agent");
+    expect(windowLabel(w)).toBe("Past 24 h: human agent reply only, 5d 18h left");
+  });
+
+  it("closes after 7 days, or when the person never wrote", () => {
+    expect(messagingWindow("dm", hoursAgo(24 * 7 + 1), NOW)).toEqual({ state: "closed" });
+    expect(messagingWindow("dm", null, NOW)).toEqual({ state: "closed" });
+    expect(windowLabel({ state: "closed" })).toBe("Reply window closed");
+  });
+
+  it("doesn't apply to comments", () => {
+    expect(messagingWindow("comment", hoursAgo(1000), NOW)).toEqual({ state: "none" });
+    expect(windowLabel({ state: "none" })).toBeNull();
+  });
+
+  it("formats what's left", () => {
+    expect(formatRemaining(4 * 60_000)).toBe("4m");
+    expect(formatRemaining(-1)).toBe("0m");
+    expect(formatRemaining(26 * 3_600_000 + 5 * 60_000)).toBe("1d 2h");
+  });
+});
+
+describe("private replies", () => {
+  it("allows one within 7 days of the comment", () => {
+    expect(canPrivateReply(hoursAgo(24), null, NOW)).toBe(true);
+    expect(canPrivateReply(hoursAgo(24), hoursAgo(1), NOW)).toBe(false);
+    expect(canPrivateReply(hoursAgo(24 * 8), null, NOW)).toBe(false);
+  });
+});
+
+describe("helpers", () => {
+  it("makes a distinct, server-acceptable key per compose", () => {
+    const a = newClientKey();
+    expect(a).toMatch(/^[\w-]{8,100}$/);
+    expect(newClientKey()).not.toBe(a);
+  });
+
+  it("counts unread across accounts and posts", () => {
+    const t = (unread: number) => ({ unread }) as SocialInbox["accounts"][number]["posts"][number]["threads"][number];
+    const inbox = { accounts: [{ posts: [{ threads: [t(2), t(0)] }, { threads: [t(1)] }] }, { posts: [] }] } as unknown as SocialInbox;
+    expect(unreadCount(inbox)).toBe(3);
+    expect(unreadCount(undefined)).toBe(0);
+  });
+});

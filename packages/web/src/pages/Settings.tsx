@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { ChatAppsSettings } from "@/components/ChatAppsSettings";
+import { SocialAccountsSettings } from "@/components/SocialAccountsSettings";
 import { toast } from "sonner";
 import { useSearchParams } from "react-router-dom";
 import { Badge } from "@/components/ui/badge";
@@ -1095,6 +1096,10 @@ export function Settings() {
         <Separator />
 
         <ChatAppsSettings />
+
+        <Separator />
+
+        <SocialAccountsSettings />
 
         <Separator />
 

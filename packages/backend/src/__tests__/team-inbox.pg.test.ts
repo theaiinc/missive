@@ -4,6 +4,8 @@ import { Pool } from "pg";
 import { PostgresService } from "../storage/postgres.service";
 import { runAsTeam, runAsUser } from "../request-context";
 import { SocialEventsService } from "../social/social-events";
+import { SocialStore } from "../social/social-store";
+import { StorageService } from "../storage/storage.service";
 
 /**
  * Shared team inboxes on a real Postgres (migration 039), when
@@ -114,7 +116,8 @@ describe.skipIf(!url)("team inbox row-level security on Postgres", () => {
 
   it("routes a Meta event to its team by entry id, once", async () => {
     await runAsTeam(team, MEMBER, () => pg.query("INSERT INTO social_accounts (platform, external_id) VALUES ('facebook', $1)", [PAGE_ID]));
-    const events = new SocialEventsService(pg);
+    // Routing and dedupe only: the filing itself is stubbed (social-facebook.pg.test.ts covers it).
+    const events = new SocialEventsService(pg, new SocialStore(pg, new StorageService(pg)), { ingestMeta: async () => 0 } as never);
     const body = { object: "page", entry: [{ id: PAGE_ID, time: 1, changes: [{ field: "feed" }] }, { id: "123", time: 1, changes: [] }] };
     expect(await events.handleMeta(body, "evt-1")).toEqual({ entries: 2, routed: 1, duplicates: 0, unrouted: 1 });
     expect(await events.handleMeta(body, "evt-2")).toEqual({ entries: 2, routed: 0, duplicates: 1, unrouted: 1 });

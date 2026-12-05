@@ -1,8 +1,11 @@
 import { createHash } from "node:crypto";
-import { Injectable, Logger } from "@nestjs/common";
+import { forwardRef, Inject, Injectable, Logger } from "@nestjs/common";
 import { PostgresService } from "../storage/postgres.service";
 import { runAsTeam } from "../request-context";
 import { safeError } from "../log-safe";
+import { SocialStore } from "./social-store";
+import { SocialService } from "./social.service";
+import type { SocialPlatform } from "./social-types";
 
 /**
  * Social webhook events handed over by the edge Worker (/hooks/social/meta →
@@ -10,12 +13,14 @@ import { safeError } from "../log-safe";
  * checked the platform's signature; this checks it's the Worker asking
  * (INBOUND_SECRET), routes each entry to its team inbox and records it.
  *
- * Phase 0: events are validated, routed through social_accounts (the only
- * lookup without a user), recorded in social_events_seen and logged.
- * Turning them into threads and messages is Phase 1.
+ * Events are validated, routed through social_accounts (the only lookup
+ * without a user), recorded in social_events_seen (a redelivery is skipped)
+ * and filed into the team inbox (SocialService.ingestMeta) as the team.
+ * A filing that fails forgets the delivery and fails the request, so the
+ * Worker keeps the event in R2 and its cron hands it over again.
  */
 
-export type SocialPlatform = "facebook" | "messenger" | "instagram" | "youtube" | "linkedin" | "tiktok";
+export type { SocialPlatform };
 
 /** Which social_accounts platforms a Meta webhook's `object` can be for. */
 const META_OBJECTS: Record<string, SocialPlatform[]> = {
@@ -70,7 +75,11 @@ const SEEN_TTL = "7 days";
 export class SocialEventsService {
   private readonly log = new Logger("SocialEvents");
 
-  constructor(private readonly pg: PostgresService) {}
+  constructor(
+    private readonly pg: PostgresService,
+    private readonly store: SocialStore,
+    @Inject(forwardRef(() => SocialService)) private readonly social: SocialService,
+  ) {}
 
   async handleMeta(body: unknown, eventId: string): Promise<SocialEventsResult> {
     const event = parseMetaEvent(body);
@@ -93,13 +102,23 @@ export class SocialEventsService {
         result.unrouted++;
         continue;
       }
+      const key = entryKey(event.object, entry);
       const fresh = await runAsTeam(account.owner_id, null, async () => {
         const inserted = await this.pg.query(
           `INSERT INTO social_events_seen (platform, event_key) VALUES ($1, $2)
            ON CONFLICT DO NOTHING RETURNING 1`,
-          [`meta:${event.object}`, entryKey(event.object, entry)],
+          [`meta:${event.object}`, key],
         );
-        return inserted.rowCount === 1;
+        if (inserted.rowCount !== 1) return false;
+        try {
+          const row = await this.store.account(account.id);
+          if (row) await this.social.ingestMeta(row, event.object, entry);
+        } catch (e) {
+          // Not handled after all: the Worker's retry must not look like a redelivery.
+          await this.pg.query(`DELETE FROM social_events_seen WHERE platform = $1 AND event_key = $2`, [`meta:${event.object}`, key]);
+          throw e;
+        }
+        return true;
       });
       if (!fresh) {
         result.duplicates++;

@@ -18,6 +18,7 @@
     "@nestjs/core": "^11.0.0",
     "@nestjs/event-emitter": "^3.1.0",
     "@nestjs/platform-express": "^11.0.0",
+    "@theaiinc/argus-sdk": "^0.6.0",
     "@theaiinc/missive-core": "workspace:*",
     "dotenv": "^17.4.2",
     "googleapis": "^173.0.0",

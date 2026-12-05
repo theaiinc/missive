@@ -561,7 +561,7 @@ export class StorageService {
   }
 
   /** Full list rows for these ids, in the given order. */
-  private async listByIds(ids: string[]): Promise<Missive[]> {
+  async listByIds(ids: string[]): Promise<Missive[]> {
     if (ids.length === 0) return [];
     const { rows } = await this.pg.query(
       `SELECT ${MISSIVE_LIST_COLUMNS} FROM missives WHERE id = ANY($1::text[])`,

@@ -26,6 +26,7 @@ import {
   ShieldAlert,
   CalendarDays,
   MessagesSquare,
+  Megaphone,
   Menu,
   X,
   PanelLeftClose,
@@ -66,6 +67,7 @@ const folderIcons: Record<string, React.ElementType> = {
 
 const navItems = [
   { to: "/chat", label: "Chat", icon: MessagesSquare },
+  { to: "/social", label: "Social", icon: Megaphone },
   { to: "/calendar", label: "Calendar", icon: CalendarDays },
   { to: "/rules", label: "Rules", icon: ScrollText },
   { to: "/settings", label: "Settings", icon: Settings },

@@ -279,3 +279,12 @@ Org and project names appear as colored badges (with a colored dot + name) next 
 
 ### Organization Filter
 A `<select>` dropdown in the inbox header (next to the results count) filters by organization. Projects have a similar filter next to it.
+## Social Inbox (team inboxes)
+
+- **Team-owned rows**: `social_*`, `team_inboxes` data and team notes/assignments are owned by the team principal (`users.kind = 'team'`). Write them inside `runAsTeam`; `scopeForWrite(table)` seals `TEAM_OWNED_TABLES` with the team key, and `scopeForOwner(ownerId)` opens them. Sealing a team row with a person's key makes it unreadable to the rest of the team.
+- **Every provider call goes through `trackSocial(target, run)`** (`social/argus.ts`). Throw errors with a `.status` (401 auth, 429 rate limit) so Argus classifies them.
+- **Tokens never in URLs or logs**: Meta calls send the token in the `Authorization` header; the app secret goes in the POST body. Use `safeError(e)` in log lines.
+- **Dedupe and echoes**: missives are unique on `(owner, provider, provider_message_id)`; ids come from `socialThreadId`/`socialMissiveId`. Our own replies come back as webhooks: match them with `outbox.byPlatformId` so `sent_by_user` is kept.
+- **Sending is outbox-only**: replies, hides, deletes and likes are queued in `social_outbox` with a client idempotency key and retried with backoff. Auth errors (Graph 190) block the item and flag the account `needs_reauth`; reconnecting re-queues them.
+- **Scheduler is Neon-friendly**: `SocialScheduler` only touches the database for teams with something due (`SocialService.wake`). Don't add per-minute queries.
+- **Pg tests** (`*.pg.test.ts`) need `TEST_DATABASE_URL`; they skip without it.
