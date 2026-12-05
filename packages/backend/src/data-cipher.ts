@@ -1,4 +1,4 @@
-import { DataCipher, isEncryptedText, userScope } from "@theaiinc/missive-core";
+import { DataCipher, isEncryptedText, teamScope, userScope } from "@theaiinc/missive-core";
 import { requireUser } from "./request-context";
 
 /**
@@ -21,4 +21,18 @@ export function sealForCurrentUser(aad: string, plain: string): Promise<string> 
 export async function openForOwner(ownerId: string, aad: string, value: string): Promise<string> {
   if (!isEncryptedText(value)) return value;
   return dataCipher().decrypt(userScope(ownerId), aad, value);
+}
+
+/**
+ * Encrypts `plain` for the shared team inbox `teamId` (HKDF scope
+ * 'team:<id>'): any member can open it, and no member's own key is involved.
+ */
+export function sealForTeam(teamId: string, aad: string, plain: string): Promise<string> {
+  return dataCipher().encrypt(teamScope(teamId), aad, plain);
+}
+
+/** Opens a value sealed for team `teamId`. Plaintext from before encryption is passed through. */
+export async function openForTeam(teamId: string, aad: string, value: string): Promise<string> {
+  if (!isEncryptedText(value)) return value;
+  return dataCipher().decrypt(teamScope(teamId), aad, value);
 }
