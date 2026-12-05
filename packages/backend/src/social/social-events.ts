@@ -6,6 +6,7 @@ import { safeError } from "../log-safe";
 import { SocialStore } from "./social-store";
 import { SocialService } from "./social.service";
 import type { SocialPlatform } from "./social-types";
+import { LinkedInEventError, parseLinkedInEvent } from "./linkedin-normalize";
 
 /**
  * Social webhook events handed over by the edge Worker (/hooks/social/meta →
@@ -32,6 +33,9 @@ export type MetaEntry = { id: string; time?: number; changes?: unknown[]; messag
 export type MetaEvent = { object: string; entry: MetaEntry[] };
 
 export class SocialEventError extends Error {}
+
+/** A LinkedIn webhook body that can never be handled (the controller answers 400). */
+export { LinkedInEventError };
 
 /** A Meta webhook body (Graph API "object" + "entry"), or throws SocialEventError. */
 export function parseMetaEvent(body: unknown): MetaEvent {
@@ -133,6 +137,61 @@ export class SocialEventsService {
     }
     if (result.unrouted) this.log.warn(`meta ${event.object} event ${eventId}: ${result.unrouted} entr(ies) for no connected account`);
     await this.prune(new Set(rows.map((r) => r.owner_id)));
+    return result;
+  }
+
+  /**
+   * A LinkedIn ORGANIZATION_SOCIAL_ACTION_NOTIFICATIONS batch (up to 10). Each
+   * notification is routed by its organization, deduplicated on its
+   * notificationId (every subscribed admin gets a copy with the same id, and
+   * LinkedIn retries every 5 minutes for 8 hours), and filed as the team.
+   */
+  async handleLinkedIn(body: unknown, eventId: string): Promise<SocialEventsResult> {
+    const event = parseLinkedInEvent(body);
+    const orgs = [...new Set(event.notifications.map((n) => n.organizationalEntity!))];
+    // The only query without a user: which team inbox each organization files into.
+    const { rows } = orgs.length
+      ? await this.pg.systemQuery(
+          `SELECT id, owner_id, platform, external_id FROM social_accounts
+            WHERE external_id = ANY($1::text[]) AND platform = 'linkedin' AND status <> 'disabled'`,
+          [orgs],
+        )
+      : { rows: [] as any[] };
+    const byOrg = new Map<string, { id: string; owner_id: string; platform: string }>(rows.map((r: any) => [r.external_id, r]));
+    const result: SocialEventsResult = { entries: event.notifications.length, routed: 0, duplicates: 0, unrouted: 0 };
+    const actions: Record<string, number> = {};
+    for (const n of event.notifications) {
+      const account = byOrg.get(n.organizationalEntity!);
+      if (!account) {
+        result.unrouted++;
+        continue;
+      }
+      const key = `${n.organizationalEntity}:${n.notificationId}`;
+      const fresh = await runAsTeam(account.owner_id, null, async () => {
+        const inserted = await this.pg.query(`INSERT INTO social_events_seen (platform, event_key) VALUES ('linkedin', $1) ON CONFLICT DO NOTHING RETURNING 1`, [key]);
+        if (inserted.rowCount !== 1) return false;
+        try {
+          const row = await this.store.account(account.id);
+          if (row) await this.social.ingestLinkedIn(row, n);
+        } catch (e) {
+          // Not handled after all: the Worker's retry must not look like a redelivery.
+          await this.pg.query(`DELETE FROM social_events_seen WHERE platform = 'linkedin' AND event_key = $1`, [key]);
+          throw e;
+        }
+        return true;
+      });
+      if (!fresh) {
+        result.duplicates++;
+        continue;
+      }
+      result.routed++;
+      const action = /^[A-Z_]{1,32}$/.test(n.action ?? "") ? n.action! : "other";
+      actions[action] = (actions[action] ?? 0) + 1;
+    }
+    // Shapes only: never content, ids of people, or tokens.
+    if (result.routed) this.log.log(`linkedin event ${eventId}: ${result.routed} notification(s) ${JSON.stringify(actions)}`);
+    if (result.unrouted) this.log.warn(`linkedin event ${eventId}: ${result.unrouted} notification(s) for no connected organization`);
+    await this.prune(new Set(rows.map((r: any) => r.owner_id as string)));
     return result;
   }
 

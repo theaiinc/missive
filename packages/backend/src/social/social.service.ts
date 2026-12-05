@@ -35,6 +35,9 @@ import type { MetaEntry } from "./social-events";
 import { checkYtText, YouTubeAdapter, type YouTubeCredentials } from "./youtube.adapter";
 import { exchangeGoogleCode, revokeGoogleToken, YOUTUBE_SCOPE, YouTubeApi, youtubeAuthUrl, youtubeOAuthConfig, type GoogleTokens } from "./youtube-api";
 import { quotaToday, type QuotaState } from "./youtube-quota";
+import { checkLiText, LinkedInAdapter, type LinkedInCredentials } from "./linkedin.adapter";
+import { exchangeLinkedInCode, grantedScopes, LinkedInApi, linkedinAuthUrl, linkedinOAuthConfig, linkedinWebhookConfig, type LinkedInTokens } from "./linkedin-api";
+import { normalizeLiComment, normalizeLiNotification, notificationComment, type LiNotification } from "./linkedin-normalize";
 
 /** How far back a newly connected account is read. */
 export const BACKFILL_DAYS = 14;
@@ -89,11 +92,15 @@ type PendingConnect = {
   userId: string;
   teamId: string;
   until: number;
-  platform: "meta" | "youtube";
+  platform: "meta" | "youtube" | "linkedin";
   pages?: ManagedPage[];
   /** YouTube: the channels the Google account owns, and the tokens they'll share. */
   channels?: { id: string; name: string }[];
   google?: GoogleTokens;
+  /** LinkedIn: the organizations the member administers (id = organization URN), the member, and the tokens they'll share. */
+  orgs?: { id: string; name: string }[];
+  personUrn?: string | null;
+  linkedin?: LinkedInTokens;
 };
 
 /**
@@ -124,6 +131,7 @@ export class SocialService {
     this.register(new MessengerAdapter());
     this.register(new InstagramAdapter());
     this.register(new YouTubeAdapter());
+    this.register(new LinkedInAdapter());
   }
 
   /** Adds (or, in tests, replaces) a platform. */
@@ -149,6 +157,7 @@ export class SocialService {
         await this.connectors.save(connector.provider, { ...connector, tokens: next });
       },
       updateState: (update) => this.store.updateState(account.id, update),
+      setWebhookExpiry: (subscribedAt, expiresAt) => this.store.setWebhookExpiry(account.id, subscribedAt, expiresAt),
     };
   }
 
@@ -428,6 +437,113 @@ export class SocialService {
     );
   }
 
+  // ── Connecting a LinkedIn company Page (LinkedIn OAuth, Community Management API) ──
+
+  /** Where to send a moderator so they can let Missive answer their LinkedIn Page's comments. */
+  async linkedinAuthorize(teamId: string): Promise<{ url: string }> {
+    const config = linkedinOAuthConfig();
+    if (!config) throw new BadRequestException("LinkedIn isn't set up on this server (LINKEDIN_CLIENT_ID, LINKEDIN_CLIENT_SECRET)");
+    return this.teams.asMember(
+      teamId,
+      async ({ user }) => {
+        this.prunePending();
+        const state = randomBytes(18).toString("base64url");
+        this.pending.set(state, { userId: user.id, teamId, until: Date.now() + 15 * 60_000, platform: "linkedin" });
+        return { url: linkedinAuthUrl(config, state) };
+      },
+      { moderate: true },
+    );
+  }
+
+  /** How the LinkedIn sign-in reaches LinkedIn (tests replace it). */
+  fetchLinkedIn: typeof fetch = (input, init) => fetch(input, init);
+
+  /** LinkedIn's redirect after the consent screen: trades the code, lists the organizations the member administers. */
+  async linkedinCallback(code: string | undefined, state: string | undefined, error?: string): Promise<string> {
+    const back = (q: string) => `/settings?${q}#social-accounts`;
+    const fail = (message: string) => {
+      if (state) this.pending.delete(state);
+      return back("social_error=" + encodeURIComponent(message));
+    };
+    const pending = state ? this.pending.get(state) : undefined;
+    if (!pending || pending.platform !== "linkedin" || pending.until < Date.now() || pending.userId !== requireUser().id) {
+      return back("social_error=" + encodeURIComponent("That LinkedIn sign-in expired. Start it again from Settings."));
+    }
+    if (!code) return fail(error === "user_cancelled_authorize" || error === "user_cancelled_login" ? "LinkedIn sign-in was cancelled." : "LinkedIn didn't send an authorization code.");
+    try {
+      const config = linkedinOAuthConfig();
+      if (!config) return fail("LinkedIn isn't set up on this server.");
+      const tokens = await exchangeLinkedInCode(config, code, this.fetchLinkedIn);
+      // Commenting as the organization needs w_organization_social (or its _feed twin).
+      const scopes = grantedScopes(tokens.scope);
+      if (scopes.length && !scopes.some((s) => s.startsWith("w_organization_social"))) return fail("Missive needs permission to comment as your LinkedIn Page. Connect again and allow it.");
+      const api = new LinkedInApi(async () => tokens.access_token, this.fetchLinkedIn);
+      const admin = await api.adminOrganizations();
+      if (!admin.length) return fail("You aren't an administrator of a LinkedIn Page. Ask a Page admin to connect it.");
+      const orgs: { id: string; name: string }[] = [];
+      for (const { orgUrn } of admin.slice(0, 50)) orgs.push({ id: orgUrn, name: await api.organizationName(orgUrn) });
+      pending.orgs = orgs;
+      pending.personUrn = admin.find((a) => a.personUrn)?.personUrn ?? null;
+      pending.linkedin = tokens;
+      pending.until = Date.now() + 15 * 60_000;
+      return back(`linkedin_pick=${encodeURIComponent(state!)}`);
+    } catch (e) {
+      return fail(`LinkedIn didn't connect: ${safeError(e)}`);
+    }
+  }
+
+  private linkedinPending(state: string): PendingConnect & { orgs: { id: string; name: string }[]; linkedin: LinkedInTokens } {
+    const p = this.pending.get(state);
+    if (!p || p.platform !== "linkedin" || !p.orgs || !p.linkedin || p.until < Date.now() || p.userId !== requireUser().id) throw new NotFoundException("That LinkedIn sign-in expired");
+    return p as PendingConnect & { orgs: { id: string; name: string }[]; linkedin: LinkedInTokens };
+  }
+
+  /** The organizations a finished LinkedIn sign-in can connect (names only; tokens never leave the server). */
+  pendingOrganizations(state: string): { teamId: string; organizations: { id: string; name: string }[] } {
+    const p = this.linkedinPending(state);
+    return { teamId: p.teamId, organizations: p.orgs };
+  }
+
+  /** Connects the picked organizations: stores the member's tokens, then the backfill subscribes the webhook and reads 14 days. */
+  async connectOrganizations(state: string, orgIds: string[]): Promise<SocialAccountRow[]> {
+    const p = this.linkedinPending(state);
+    const chosen = p.orgs.filter((o) => orgIds.includes(o.id));
+    if (!chosen.length) throw new BadRequestException("Pick at least one Page");
+    this.pending.delete(state);
+    return this.teams.asMember(
+      p.teamId,
+      async () => {
+        const team = requireTeamId();
+        const now = Date.now();
+        const connected: SocialAccountRow[] = [];
+        for (const org of chosen) {
+          const credentials: LinkedInCredentials = {
+            orgUrn: org.id,
+            personUrn: p.personUrn ?? null,
+            accessToken: p.linkedin.access_token,
+            expiresAt: now + (p.linkedin.expires_in ?? 60 * 86_400) * 1000,
+            ...(p.linkedin.refresh_token ? { refreshToken: p.linkedin.refresh_token } : {}),
+            ...(p.linkedin.refresh_token_expires_in ? { refreshTokenExpiresAt: now + p.linkedin.refresh_token_expires_in * 1000 } : {}),
+            scope: p.linkedin.scope,
+          };
+          const connector = await this.connectors.save("linkedin", { provider: "linkedin", label: org.name, email: org.id, tokens: credentials, connectedAt: new Date().toISOString() });
+          // The webhook subscription is made by maintain() on the backfill run (and kept up on every poll after).
+          const account = await this.store.upsertAccount({ platform: "linkedin", externalId: org.id, displayName: org.name, connectorId: connector.id, subscribedAt: null, webhookExpiresAt: null });
+          // A reconnect starts the subscription check over (the old one may belong to an admin who left).
+          await this.store.mergeState(account.id, { subscriptionStatus: null, subscriptionCheckedAt: null, subscriptionError: null });
+          const fresh = (await this.store.account(account.id)) ?? account;
+          await this.outbox.retryBlockedAuth(account.id);
+          this.events.emit("social.account_connected", { teamId: team, platform: "linkedin" });
+          void runAsTeam(team, null, () => this.reconcile(fresh, true)).catch((e) => this.log.warn(`Backfill for social account ${account.id} failed: ${safeError(e)}`));
+          connected.push(account);
+        }
+        this.wake(team);
+        return connected;
+      },
+      { moderate: true },
+    );
+  }
+
   async disconnect(teamId: string, accountId: string): Promise<void> {
     await this.teams.asMember(
       teamId,
@@ -450,6 +566,18 @@ export class SocialService {
             // UNVERIFIED: a POST to subscribed_apps is taken to replace the Page's field list (not add to it).
             const done = fields.length ? api.subscribeApp(pageId, fields) : api.unsubscribeApp(pageId);
             await done.catch((e) => this.log.warn(`Updating a Page's webhook subscription failed: ${safeError(e)}`));
+          }
+        }
+        if (account.platform === "linkedin") {
+          // Stop LinkedIn's notifications for it (best effort; it would lapse with the grant anyway).
+          const cfg = linkedinWebhookConfig();
+          const ctx = await this.context(account).catch(() => null);
+          const creds = ctx?.credentials as Partial<LinkedInCredentials> | undefined;
+          if (cfg && ctx && creds?.personUrn) {
+            await (this.adapter("linkedin") as LinkedInAdapter)
+              .api(ctx)
+              .unsubscribe(cfg.appId, creds.personUrn, account.externalId)
+              .catch((e) => this.log.warn(`Removing a LinkedIn webhook subscription failed: ${safeError(e)}`));
           }
         }
         await this.store.removeAccount(account.id);
@@ -501,6 +629,36 @@ export class SocialService {
       }
     }
     return filed;
+  }
+
+  /**
+   * One routed LinkedIn notification (inside runAsTeam for the account's team).
+   * A new or edited comment is read through the Comments API (the webhook's
+   * copy doesn't say whether it's a reply, or under which post); a deleted one
+   * is marked deleted. When the comment can't be read (gone, not allowed, the
+   * sign-in lapsed) the webhook's own copy is filed instead. A LinkedIn outage
+   * fails the hand-over, so the edge Worker keeps the event and retries it.
+   */
+  async ingestLinkedIn(account: SocialAccountRow, n: LiNotification): Promise<boolean> {
+    const urn = notificationComment(n);
+    if (!urn) return false;
+    let change: SocialChange | null = null;
+    if (n.action !== "COMMENT_DELETE" && account.status === "active") {
+      try {
+        const ctx = await this.context(account);
+        const object = n.decoratedGeneratedActivity?.comment?.object;
+        const c = await (this.adapter("linkedin") as LinkedInAdapter).api(ctx).comment(urn, object);
+        const item = c && normalizeLiComment(account.externalId, { ...c, commentUrn: c.commentUrn ?? urn });
+        if (item) change = { type: "upsert", item };
+      } catch (e) {
+        const outcome = outcomeOf(e);
+        if (outcome.kind === "transient") throw e;
+        if (outcome.kind === "auth") await this.needsReauth(account, outcome.message);
+        this.log.warn(`Couldn't read a LinkedIn comment for social account ${account.id}: ${outcome.kind} ${outcome.code ?? ""}`);
+      }
+    }
+    change ??= normalizeLiNotification(account.externalId, n);
+    return change ? this.apply(account, change) : false;
   }
 
   /** Applies one change to the team inbox. Returns whether something was filed or updated. */
@@ -567,10 +725,14 @@ export class SocialService {
   private async fillPost(account: SocialAccountRow, item: SocialItem) {
     const key = `${account.id}:${item.postId}`;
     let post = this.posts.get(key);
-    if (!post && (account.platform === "facebook" || account.platform === "instagram")) {
+    if (!post && (account.platform === "facebook" || account.platform === "instagram" || account.platform === "linkedin")) {
       try {
         const ctx = await this.context(account);
-        if (account.platform === "instagram") {
+        if (account.platform === "linkedin") {
+          // A webhook names the post only by URN: its text is read once (the link is built from the URN).
+          const p = await (this.adapter("linkedin") as LinkedInAdapter).api(ctx).post(item.postId!);
+          post = { url: item.postUrl, excerpt: excerpt(p?.commentary) };
+        } else if (account.platform === "instagram") {
           // The comments webhook names only the media id: its link and caption are read once.
           const m = await (this.adapter("instagram") as InstagramAdapter).api(ctx).igMediaInfo(item.postId!);
           post = { url: m.permalink, excerpt: excerpt(m.caption) };
@@ -681,6 +843,7 @@ export class SocialService {
       const body = text?.trim();
       if (!body) throw new BadRequestException("Nothing to send");
       if (!/^[\w.:-]{1,120}$/.test(postId ?? "")) throw new BadRequestException("Bad post id");
+      if (account.platform === "linkedin") checkLiText(body);
       const payload: OutboxPayload = { targetId: postId, text: body.slice(0, MAX_TEXT) };
       const row = await this.outbox.enqueue({ accountId, threadId: null, kind: "comment", payload, key: idempotencyKey(teamId, "comment", payload, clientKey), createdBy: user.id });
       return (await this.attempt(row.id)) ?? row;
@@ -728,6 +891,12 @@ export class SocialService {
           checkYtText(text);
           return { targetId: threadKey, text };
         }
+        if (account.platform === "linkedin") {
+          // Text only at first (the plan); a nested comment as the organization.
+          if (!text || imageUrl) throw new BadRequestException("LinkedIn replies are text only");
+          checkLiText(text);
+          return { targetId: threadKey, text };
+        }
         return { targetId: threadKey, text, imageUrl };
       case "dm": {
         if (thread.kind !== "dm") throw new BadRequestException("That isn't a conversation");
@@ -754,13 +923,16 @@ export class SocialService {
       case "delete":
       case "like": {
         const target = req.messageId ?? threadKey;
-        if (!/^[\w.:-]{1,200}$/.test(target)) throw new BadRequestException("Bad message id");
+        // LinkedIn comment URNs carry parentheses and a comma: urn:li:comment:(urn:li:activity:1,2).
+        if (!/^[\w.:(),-]{1,200}$/.test(target)) throw new BadRequestException("Bad message id");
         // The id must be one of this thread's messages (no acting on another team's objects).
         const messages = await this.storage.getThreadMissives(thread.id);
         const message = messages.find((m) => m.providerMessageId === target);
         if (!message) throw new NotFoundException("No such message in this thread");
         // YouTube deletes only the channel's own comments; anyone else's is rejected instead (see YouTubeAdapter).
         const own = account.platform === "youtube" && req.kind === "delete" ? message.direction === "outbound" : undefined;
+        // LinkedIn deletes only the organization's own comments (the API deletes as the actor).
+        if (account.platform === "linkedin" && req.kind === "delete" && message.direction !== "outbound") throw new SocialRuleError("LinkedIn only lets the Page delete its own comments.");
         return { targetId: target, hidden: req.kind === "hide" ? req.hidden !== false : undefined, ...(own !== undefined ? { own } : {}) };
       }
       default:
@@ -1033,6 +1205,10 @@ function publicState(account: SocialAccountRow, now = Date.now()): Record<string
     // Today's spend (a new Pacific day reads 0 before the first call writes it).
     const q = quotaToday(state as QuotaState, now);
     Object.assign(out, { quotaDay: q.day, quotaUsed: q.used, quotaLimit: q.limit, quotaBlockedUntil: q.blockedUntil ? new Date(q.blockedUntil).toISOString() : null });
+  }
+  if (account.platform === "linkedin") {
+    // The webhook subscription's health (its expiry is webhookExpiresAt) and when the yearly re-sign-in is due.
+    for (const k of ["subscriptionStatus", "subscriptionCheckedAt", "subscriptionError", "grantExpiresAt"]) if (k in state) out[k] = state[k] ?? null;
   }
   return out;
 }

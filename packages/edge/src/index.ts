@@ -4,7 +4,7 @@ import { DataCipher } from "../../core/src/crypto";
 import { AI_MODEL, WRITING_MODEL, aiUsage, chatCompletions, type AiEnv } from "./ai";
 import { imageProxy } from "./image-proxy";
 import { STUCK_AFTER_MS, rolloutStep, type RolloutState } from "./rollout";
-import { metaHandshake, metaWebhook, retryPendingSocial, type ForwardEvent } from "./social";
+import { linkedinChallenge, linkedinWebhook, metaHandshake, metaWebhook, retryPendingSocial, type ForwardEvent } from "./social";
 
 export { AiBudget } from "./ai";
 
@@ -112,6 +112,23 @@ export interface Env extends AiEnv {
   YOUTUBE_CLIENT_SECRET?: string;
   /** Optional: overrides that redirect URI. */
   YOUTUBE_REDIRECT_URI?: string;
+  /**
+   * Optional: the social inbox's LinkedIn company Pages (backend social/linkedin-api.ts). The
+   * LinkedIn app with the Community Management API: LINKEDIN_CLIENT_ID (a var) and
+   * LINKEDIN_CLIENT_SECRET (a secret; also answers the webhook challenge and checks
+   * X-LI-Signature on /hooks/social/linkedin, which answers 503 until it's set). Its
+   * Authorized redirect URL is <APP_URL>/api/v1/social/linkedin/callback.
+   * LINKEDIN_APP_ID (a var, the developer application's numeric id) turns on webhook
+   * subscriptions; without it comments are polled only.
+   */
+  LINKEDIN_CLIENT_ID?: string;
+  LINKEDIN_CLIENT_SECRET?: string;
+  LINKEDIN_APP_ID?: string;
+  /** Optional overrides: the redirect URL, the webhook URL subscriptions name, the API version (YYYYMM), the scopes. */
+  LINKEDIN_REDIRECT_URI?: string;
+  LINKEDIN_WEBHOOK_URL?: string;
+  LINKEDIN_API_VERSION?: string;
+  LINKEDIN_SCOPES?: string;
   /** Optional: Argus call tracking for the social platforms (backend social/argus.ts). Off unless all three are set. */
   ARGUS_URL?: string;
   ARGUS_CLIENT_ID?: string;
@@ -232,6 +249,13 @@ export class MissiveApi extends Container<Env> {
       YOUTUBE_CLIENT_ID: env.YOUTUBE_CLIENT_ID ?? "",
       YOUTUBE_CLIENT_SECRET: env.YOUTUBE_CLIENT_SECRET ?? "",
       YOUTUBE_REDIRECT_URI: env.YOUTUBE_REDIRECT_URI ?? "",
+      LINKEDIN_CLIENT_ID: env.LINKEDIN_CLIENT_ID ?? "",
+      LINKEDIN_CLIENT_SECRET: env.LINKEDIN_CLIENT_SECRET ?? "",
+      LINKEDIN_APP_ID: env.LINKEDIN_APP_ID ?? "",
+      LINKEDIN_REDIRECT_URI: env.LINKEDIN_REDIRECT_URI ?? "",
+      LINKEDIN_WEBHOOK_URL: env.LINKEDIN_WEBHOOK_URL ?? "",
+      LINKEDIN_API_VERSION: env.LINKEDIN_API_VERSION ?? "",
+      LINKEDIN_SCOPES: env.LINKEDIN_SCOPES ?? "",
       ARGUS_URL: env.ARGUS_URL ?? "",
       ARGUS_CLIENT_ID: env.ARGUS_CLIENT_ID ?? "",
       ARGUS_CLIENT_SECRET: env.ARGUS_CLIENT_SECRET ?? "",
@@ -382,6 +406,11 @@ export default {
     if (url.pathname === "/hooks/social/meta") {
       if (request.method === "GET") return metaHandshake(url, env.META_VERIFY_TOKEN);
       if (request.method === "POST") return metaWebhook(request, env, forwardSocial(env), (p) => ctx.waitUntil(p));
+      return json({ error: "Method not allowed" }, 405);
+    }
+    if (url.pathname === "/hooks/social/linkedin") {
+      if (request.method === "GET") return linkedinChallenge(url, env.LINKEDIN_CLIENT_SECRET);
+      if (request.method === "POST") return linkedinWebhook(request, env, forwardSocial(env), (p) => ctx.waitUntil(p));
       return json({ error: "Method not allowed" }, 405);
     }
     if (url.pathname.startsWith("/hooks/")) return json({ error: "Not found" }, 404);

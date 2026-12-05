@@ -3,6 +3,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DONE,
   PENDING,
+  linkedinChallenge,
+  linkedinWebhook,
+  verifyLinkedInSignature,
   REJECTED,
   RETRY_AFTER_MS,
   metaHandshake,
@@ -16,6 +19,7 @@ import {
 const APP_SECRET = "meta-app-secret-for-tests";
 const VERIFY_TOKEN = "verify-token-for-tests";
 const DATA_KEY = "test-key-0123456789abcdef0123456789abcdef";
+const LI_SECRET = "linkedin-client-secret-for-tests";
 
 const BODY = JSON.stringify({
   object: "page",
@@ -75,7 +79,7 @@ function apiAnswering(status: number | "down") {
 
 beforeEach(() => {
   bucket = new FakeBucket();
-  env = { INBOUND: bucket as unknown as R2Bucket, MISSIVE_DATA_KEY: DATA_KEY, META_APP_SECRET: APP_SECRET, META_VERIFY_TOKEN: VERIFY_TOKEN };
+  env = { INBOUND: bucket as unknown as R2Bucket, MISSIVE_DATA_KEY: DATA_KEY, META_APP_SECRET: APP_SECRET, META_VERIFY_TOKEN: VERIFY_TOKEN, LINKEDIN_CLIENT_SECRET: LI_SECRET };
   pending = [];
   for (const m of ["log", "warn", "error"] as const) vi.spyOn(console, m).mockImplementation(() => undefined);
 });
@@ -217,5 +221,106 @@ describe("retryPendingSocial (cron)", () => {
     const result = await retryPendingSocial(env, apiAnswering(503).forward, Date.now() + RETRY_AFTER_MS + 1);
     expect(result.pending).toBe(1);
     expect(bucket.keys(PENDING)).toHaveLength(1);
+  });
+});
+
+// ── LinkedIn ──
+
+const LI_BODY = JSON.stringify({
+  type: "ORGANIZATION_SOCIAL_ACTION_NOTIFICATIONS",
+  notifications: [
+    {
+      notificationId: 4406004,
+      organizationalEntity: "urn:li:organization:12345",
+      action: "COMMENT",
+      sourcePost: "urn:li:activity:7300000000000000001",
+      generatedActivity: "urn:li:comment:(urn:li:activity:7300000000000000001,7300000000000000777)",
+      decoratedGeneratedActivity: { comment: { entity: "urn:li:comment:(urn:li:activity:7300000000000000001,7300000000000000777)", owner: "urn:li:person:abc", text: "Great post" } },
+      lastModifiedAt: 1_800_000_000_000,
+    },
+  ],
+});
+/** LinkedIn's documented signature: hex HMAC-SHA256 of "hmacsha256=" + body, the hex alone in the header. */
+const liSign = (body: string, secret = LI_SECRET) => createHmac("sha256", secret).update(`hmacsha256=${body}`).digest("hex");
+const liPost = (body: string, signature: string | null) =>
+  new Request("https://missive.theaiinc.com/hooks/social/linkedin", {
+    method: "POST",
+    headers: signature ? { "x-li-signature": signature, "content-type": "application/json" } : { "content-type": "application/json" },
+    body,
+  });
+
+describe("linkedinChallenge", () => {
+  const url = (code: string) => new URL(`https://missive.theaiinc.com/hooks/social/linkedin?challengeCode=${encodeURIComponent(code)}&applicationId=123`);
+
+  it("answers the challenge with the hex HMAC-SHA256 of the code under the client secret, as JSON", async () => {
+    const code = "890e4665-4dfe-4ab1-b689-ed553bceeed1";
+    const response = await linkedinChallenge(url(code), LI_SECRET);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("application/json");
+    expect(await response.json()).toEqual({ challengeCode: code, challengeResponse: createHmac("sha256", LI_SECRET).update(code).digest("hex") });
+  });
+
+  it("answers 503 without a secret, and 400 for a missing or odd code", async () => {
+    expect((await linkedinChallenge(url("abc"), undefined)).status).toBe(503);
+    expect((await linkedinChallenge(new URL("https://missive.theaiinc.com/hooks/social/linkedin"), LI_SECRET)).status).toBe(400);
+    expect((await linkedinChallenge(url("<script>"), LI_SECRET)).status).toBe(400);
+  });
+});
+
+describe("verifyLinkedInSignature", () => {
+  const raw = new TextEncoder().encode(LI_BODY);
+
+  it("accepts the documented signature (over hmacsha256= + body), with or without the prefix in the header", async () => {
+    expect(await verifyLinkedInSignature(LI_SECRET, raw, liSign(LI_BODY))).toBe(true);
+    expect(await verifyLinkedInSignature(LI_SECRET, raw, `hmacsha256=${liSign(LI_BODY)}`)).toBe(true);
+    expect(await verifyLinkedInSignature(LI_SECRET, raw, liSign(LI_BODY).toUpperCase())).toBe(true);
+  });
+
+  it("also accepts a MAC over the bare body (the docs have been read both ways)", async () => {
+    expect(await verifyLinkedInSignature(LI_SECRET, raw, createHmac("sha256", LI_SECRET).update(LI_BODY).digest("hex"))).toBe(true);
+  });
+
+  it("refuses a tampered body, another secret, a malformed or missing header, and a missing secret", async () => {
+    expect(await verifyLinkedInSignature(LI_SECRET, new TextEncoder().encode(LI_BODY.replace("Great", "Grate")), liSign(LI_BODY))).toBe(false);
+    expect(await verifyLinkedInSignature(LI_SECRET, raw, liSign(LI_BODY, "someone-elses-secret"))).toBe(false);
+    expect(await verifyLinkedInSignature(LI_SECRET, raw, "nothex")).toBe(false);
+    expect(await verifyLinkedInSignature(LI_SECRET, raw, `sha256=${liSign(LI_BODY)}`)).toBe(false);
+    expect(await verifyLinkedInSignature(LI_SECRET, raw, null)).toBe(false);
+    expect(await verifyLinkedInSignature(undefined, raw, liSign(LI_BODY))).toBe(false);
+  });
+});
+
+describe("linkedinWebhook", () => {
+  it("keeps a signed batch encrypted, answers 200, and hands it to the API as linkedin", async () => {
+    const api = apiAnswering(200);
+    const response = await linkedinWebhook(liPost(LI_BODY, liSign(LI_BODY)), env, api.forward, waitUntil);
+    expect(response.status).toBe(200);
+    const [key] = bucket.keys(PENDING);
+    expect(new TextDecoder().decode(bucket.objects.get(key!)!.bytes)).not.toContain("Great post");
+    expect(bucket.objects.get(key!)!.customMetadata?.platform).toBe("linkedin");
+    await settle();
+    expect(api.received).toEqual([{ body: LI_BODY, id: key!.slice(PENDING.length, -5), platform: "linkedin" }]);
+    expect(bucket.keys(DONE)).toHaveLength(1);
+  });
+
+  it("refuses a bad or missing signature without keeping anything, and answers 503 without a secret", async () => {
+    const api = apiAnswering(200);
+    expect((await linkedinWebhook(liPost(LI_BODY, liSign(LI_BODY, "wrong")), env, api.forward, waitUntil)).status).toBe(401);
+    expect((await linkedinWebhook(liPost(LI_BODY, null), env, api.forward, waitUntil)).status).toBe(401);
+    expect((await linkedinWebhook(liPost(LI_BODY, liSign(LI_BODY)), { ...env, LINKEDIN_CLIENT_SECRET: undefined }, api.forward, waitUntil)).status).toBe(503);
+    await settle();
+    expect(bucket.objects.size).toBe(0);
+    expect(api.received).toEqual([]);
+  });
+
+  it("the cron retries a kept LinkedIn event as linkedin, and never logs its content or the secret", async () => {
+    await linkedinWebhook(liPost(LI_BODY, liSign(LI_BODY)), env, apiAnswering("down").forward, waitUntil);
+    await linkedinWebhook(liPost(LI_BODY, liSign(LI_BODY, "wrong")), env, apiAnswering("down").forward, waitUntil);
+    await settle();
+    const api = apiAnswering(200);
+    expect(await retryPendingSocial(env, api.forward, Date.now() + RETRY_AFTER_MS + 1_000)).toMatchObject({ done: 1 });
+    expect(api.received.map((r) => r.platform)).toEqual(["linkedin"]);
+    const logged = JSON.stringify([...vi.mocked(console.warn).mock.calls, ...vi.mocked(console.error).mock.calls, ...vi.mocked(console.log).mock.calls]);
+    expect(logged).not.toMatch(/Great post|linkedin-client-secret|urn:li:person/);
   });
 });

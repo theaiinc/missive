@@ -87,6 +87,28 @@ export class SocialController {
     return this.social.connectChannels(state, Array.isArray(body?.channelIds) ? body.channelIds.map(String) : []);
   }
 
+  /** LinkedIn sign-in for the team's company Page: the browser goes to the returned URL. */
+  @Post("teams/:teamId/linkedin/authorize")
+  linkedinAuthorize(@Param("teamId") teamId: string) {
+    return this.social.linkedinAuthorize(teamId);
+  }
+
+  /** LinkedIn's redirect after the consent screen (an Authorized redirect URL of the LinkedIn app). */
+  @Get("linkedin/callback")
+  async linkedinCallback(@Query("code") code: string | undefined, @Query("state") state: string | undefined, @Query("error") error: string | undefined, @Res() res: Response) {
+    res.redirect(302, await this.social.linkedinCallback(code, state, error));
+  }
+
+  @Get("linkedin/pending/:state")
+  pendingOrganizations(@Param("state") state: string) {
+    return this.social.pendingOrganizations(state);
+  }
+
+  @Post("linkedin/pending/:state")
+  connectOrganizations(@Param("state") state: string, @Body() body: { organizationIds: string[] }) {
+    return this.social.connectOrganizations(state, Array.isArray(body?.organizationIds) ? body.organizationIds.map(String) : []);
+  }
+
   @Get("teams/:teamId/inbox")
   inbox(@Param("teamId") teamId: string, @Query("status") status?: string) {
     return this.social.inbox(teamId, status === "done" || status === "all" ? status : "open");

@@ -1,0 +1,12 @@
+-- Social inbox, Phase 5 (LinkedIn), and a fix to reconnecting.
+--
+-- A send blocked because the account's sign-in was refused is re-queued when
+-- the account is reconnected (SocialOutbox.retryBlockedAuth). It used to find
+-- those sends by error_code = 'auth', but error_code holds the platform's own
+-- code when there is one (Meta 190, Google invalid_grant, a LinkedIn
+-- serviceErrorCode), so most of them stayed blocked after a reconnect.
+-- error_kind records the class of the failure (auth, policy, invalid,
+-- rate_limit, transient) next to the platform's code. Rows blocked before
+-- this column existed are matched by their reason text instead (see
+-- retryBlockedAuth); nothing is backfilled here.
+ALTER TABLE social_outbox ADD COLUMN IF NOT EXISTS error_kind TEXT;

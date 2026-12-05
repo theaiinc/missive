@@ -25,6 +25,8 @@ export type AdapterContext = {
    * The YouTube quota meter lives here.
    */
   updateState(update: (state: Record<string, unknown>) => Record<string, unknown> | null): Promise<Record<string, unknown>>;
+  /** Records the account's webhook subscription (social_accounts.subscribed_at / webhook_expires_at): LinkedIn's expires. */
+  setWebhookExpiry?(subscribedAt: Date | null, expiresAt: Date | null): Promise<void>;
 };
 
 /** What perform knows about the thread an action is in (rules like the Messenger window are checked again at send time). */

@@ -53,6 +53,9 @@ export function outboxReason(outcome: Exclude<AttemptOutcome, { ok: true }>): st
   }
 }
 
+/** What every send blocked for a reconnect says (also how pre-042 auth blocks are recognised). */
+export const AUTH_BLOCK_REASON = outboxReason({ ok: false, kind: "auth", message: "" });
+
 /** An idempotency key: the client's (one per compose), or one derived from what is sent. */
 export function idempotencyKey(teamId: string, kind: SocialActionKind, payload: OutboxPayload, clientKey?: string): string {
   if (clientKey && /^[\w-]{8,100}$/.test(clientKey)) return `${teamId}:${clientKey}`;
@@ -131,7 +134,7 @@ export class SocialOutbox {
     const step = nextOutboxStep(outcome, row.attempts);
     const { rows } = await this.pg.query(
       `UPDATE social_outbox SET state = $2, platform_id = COALESCE($3, platform_id), error_code = $4, last_error = $5,
-              next_attempt_at = COALESCE($6, next_attempt_at), locked_until = NULL,
+              next_attempt_at = COALESCE($6, next_attempt_at), locked_until = NULL, error_kind = $8,
               sent_at = CASE WHEN $2 = 'sent' THEN NOW() ELSE sent_at END, updated_at = NOW()
         WHERE id = $1 AND owner_id = $7 RETURNING *`,
       [
@@ -142,6 +145,7 @@ export class SocialOutbox {
         outcome.ok ? null : step.state === "pending" ? outcome.message.slice(0, 300) : outboxReason(outcome).slice(0, 300),
         step.nextAttemptAt ?? null,
         team,
+        outcome.ok ? null : outcome.kind,
       ],
     );
     return rowToOutbox(team, rows[0]);
@@ -188,12 +192,19 @@ export class SocialOutbox {
     return rows[0] ? rowToOutbox(team, rows[0]) : null;
   }
 
-  /** Sends that stopped on a reconnect: they go again once the account is back. */
+  /**
+   * Sends that stopped for a reconnect: they go again once the account is
+   * back. Matched by the failure's class (error_kind = 'auth'), not its code:
+   * the code is the platform's own (Meta 190, Google invalid_grant, a LinkedIn
+   * serviceErrorCode). Rows blocked before error_kind existed (migration 042)
+   * are matched by the reason every auth block was given.
+   */
   async retryBlockedAuth(accountId: string): Promise<number> {
     const { rowCount } = await this.pg.query(
-      `UPDATE social_outbox SET state = 'pending', next_attempt_at = NOW(), error_code = NULL, last_error = NULL, updated_at = NOW()
-        WHERE owner_id = $1 AND social_account_id = $2 AND state = 'blocked' AND error_code = 'auth' AND created_at > NOW() - interval '7 days'`,
-      [requireTeamId(), accountId],
+      `UPDATE social_outbox SET state = 'pending', next_attempt_at = NOW(), error_code = NULL, error_kind = NULL, last_error = NULL, updated_at = NOW()
+        WHERE owner_id = $1 AND social_account_id = $2 AND state = 'blocked' AND created_at > NOW() - interval '7 days'
+          AND (error_kind = 'auth' OR (error_kind IS NULL AND (error_code = 'auth' OR last_error = $3)))`,
+      [requireTeamId(), accountId, AUTH_BLOCK_REASON],
     );
     return rowCount ?? 0;
   }
