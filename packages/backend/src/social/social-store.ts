@@ -53,6 +53,8 @@ export type SocialThreadRow = {
   lastInboundAt: string | null;
   lastOutboundAt: string | null;
   privateReplyAt: string | null;
+  /** Messenger: when the person last read the conversation (everything the account sent before it was seen). */
+  peerReadAt: string | null;
   status: "open" | "done";
   hiddenIds: string[];
   likedIds: string[];
@@ -91,6 +93,7 @@ const rowToSocialThread = (r: any): SocialThreadRow => ({
   lastInboundAt: isoOrNull(r.last_inbound_at),
   lastOutboundAt: isoOrNull(r.last_outbound_at),
   privateReplyAt: isoOrNull(r.private_reply_at),
+  peerReadAt: isoOrNull(r.peer_read_at),
   status: r.status,
   hiddenIds: r.hidden_ids ?? [],
   likedIds: r.liked_ids ?? [],
@@ -245,9 +248,9 @@ export class SocialStore {
         item.postId ?? null,
         item.postUrl ?? null,
         await seal("social_threads", "post_excerpt", item.postExcerpt ?? null),
-        // The thread's other side: the first commenter that isn't us.
-        outbound ? null : item.authorId,
-        outbound ? null : await seal("social_threads", "author_name", item.authorName ?? null),
+        // The thread's other side: the first commenter that isn't us (or whom our own first message went to).
+        outbound ? (item.counterpartId ?? null) : item.authorId,
+        await seal("social_threads", "author_name", (outbound ? item.counterpartName : item.authorName) ?? null),
         outbound ? null : item.at,
         outbound ? item.at : null,
         !existing,
@@ -278,6 +281,24 @@ export class SocialStore {
 
   async markLiked(threadId: string, messageId: string): Promise<void> {
     await this.pg.query(`UPDATE social_threads SET liked_ids = array_append(array_remove(liked_ids, $2), $2), updated_at = NOW() WHERE id = $1`, [threadId, messageId]);
+  }
+
+  /** Messenger message_reads: the person has seen what the account sent up to `at`. */
+  async markPeerRead(platform: SocialPlatform, threadKey: string, at: string): Promise<boolean> {
+    const { rowCount } = await this.pg.query(
+      `UPDATE social_threads SET peer_read_at = GREATEST(peer_read_at, $2::timestamptz) WHERE id = $1 AND owner_id = $3`,
+      [socialThreadId(requireTeamId(), platform, threadKey), at, requireTeamId()],
+    );
+    return (rowCount ?? 0) > 0;
+  }
+
+  /** Records who in the team sent an outbound message filed before its send finished (an early echo). */
+  async setSentBy(platform: SocialPlatform, messageId: string, userId: string): Promise<boolean> {
+    const { rowCount } = await this.pg.query(`UPDATE missives SET sent_by_user = $2 WHERE id = $1 AND sent_by_user IS NULL`, [
+      socialMissiveId(requireTeamId(), platform, messageId),
+      userId,
+    ]);
+    return (rowCount ?? 0) > 0;
   }
 
   async markPrivateReplied(threadId: string): Promise<void> {

@@ -31,7 +31,8 @@ export type FeedValue = {
 
 const ID = /^[\w.:-]{1,120}$/;
 const str = (v: unknown) => (typeof v === "string" || typeof v === "number" ? String(v) : undefined);
-const iso = (t: number | string | undefined): string => {
+/** A Meta time (seconds, milliseconds, digits or an ISO string) as ISO; now when missing. */
+export const iso = (t: number | string | undefined): string => {
   if (typeof t === "number") return new Date(t * (t < 1e12 ? 1000 : 1)).toISOString();
   if (typeof t === "string" && /^\d+$/.test(t)) return iso(Number(t));
   const parsed = t ? Date.parse(t) : NaN;

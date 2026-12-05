@@ -1,6 +1,7 @@
 import { MetaApi, type GraphPost } from "./meta-api";
 import { normalizeGraphComment } from "./meta-normalize";
-import type { AdapterContext, PerformResult, PlatformAdapter } from "./platform";
+import { dmThreadKey } from "./messenger-normalize";
+import type { AdapterContext, PerformResult, PlatformAdapter, ThreadInfo } from "./platform";
 import type { OutboxRow } from "./social-outbox";
 import type { SocialItem } from "./social-types";
 
@@ -19,7 +20,8 @@ const COMMENTS_PER_POST = 300;
  */
 export class FacebookAdapter implements PlatformAdapter {
   readonly platform = "facebook" as const;
-  readonly actions = ["reply", "comment", "hide", "delete", "like"] as const;
+  /** private_reply needs Messenger on the same Page (SocialService.actionsFor hides it otherwise). */
+  readonly actions = ["reply", "comment", "private_reply", "hide", "delete", "like"] as const;
   readonly pollEveryMs = 15 * 60_000;
 
   constructor(private readonly fetchImpl: typeof fetch = fetch) {}
@@ -30,7 +32,7 @@ export class FacebookAdapter implements PlatformAdapter {
     return new MetaApi(c.pageAccessToken, "facebook", this.fetchImpl);
   }
 
-  async perform(ctx: AdapterContext, row: OutboxRow): Promise<PerformResult> {
+  async perform(ctx: AdapterContext, row: OutboxRow, thread?: ThreadInfo): Promise<PerformResult> {
     const api = this.api(ctx);
     const p = row.payload;
     switch (row.kind) {
@@ -49,6 +51,39 @@ export class FacebookAdapter implements PlatformAdapter {
       case "like":
         await api.like(p.targetId);
         return {};
+      case "private_reply": {
+        // One Messenger message to the commenter, through the Send API with the comment as recipient
+        // (developers.facebook.com/docs/messenger-platform/discovery/private-replies). Text only.
+        // The rules (one per comment, 7 days) were checked when it was queued; Meta enforces them too (2534025).
+        const pageId = ctx.account.externalId;
+        const sent = await new MetaApi((ctx.credentials as FacebookCredentials).pageAccessToken, "messenger", this.fetchImpl).sendMessage(pageId, {
+          recipient: { comment_id: p.targetId },
+          message: { text: p.text ?? "", metadata: row.id },
+        });
+        // The answer names the person (recipient_id, their PSID; confirmed for Instagram, UNVERIFIED for
+        // Facebook): the message opens (or joins) their Messenger thread with the Page.
+        const psid = sent.recipient_id && /^\d{1,40}$/.test(sent.recipient_id) ? sent.recipient_id : undefined;
+        return {
+          platformId: sent.message_id,
+          filed: psid
+            ? {
+                platform: "messenger",
+                kind: "dm",
+                accountExternalId: pageId,
+                threadKey: dmThreadKey(pageId, psid),
+                messageId: sent.message_id,
+                authorId: pageId,
+                authorName: ctx.account.displayName,
+                fromAccount: true,
+                text: p.text ?? "",
+                at: new Date().toISOString(),
+                attachments: [],
+                counterpartId: psid,
+                counterpartName: thread?.authorName ?? undefined,
+              }
+            : undefined,
+        };
+      }
       default:
         throw Object.assign(new Error(`Facebook comments can't do "${row.kind}"`), { kind: "invalid" });
     }

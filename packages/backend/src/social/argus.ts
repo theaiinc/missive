@@ -12,12 +12,15 @@ import { linkTrackerFromEnv, type LinkTracker } from "@theaiinc/argus-sdk";
  * neither are URLs, tokens or bodies: only per-platform counts and timings.
  */
 
-export type SocialTarget = "facebook" | "instagram" | "youtube" | "linkedin" | "tiktok";
+export type SocialTarget = "facebook" | "messenger" | "instagram" | "youtube" | "linkedin" | "tiktok";
 
 /** Platform → API hosts (".example.com" matches it and its subdomains). */
 export const SOCIAL_PROVIDER_HOSTS: Record<SocialTarget, { hosts: readonly string[]; callerAuth?: boolean }> = {
   // Graph API for Facebook Pages and Messenger (Instagram's own calls are tracked as "instagram" by name).
   facebook: { hosts: ["graph.facebook.com", "www.facebook.com"] },
+  // Messenger shares graph.facebook.com with Pages: its calls (Send API, Conversations API,
+  // attachment downloads) are tracked as "messenger" by name, so no hosts of its own.
+  messenger: { hosts: [] },
   instagram: { hosts: ["graph.instagram.com"] },
   youtube: { hosts: ["www.googleapis.com", "youtube.googleapis.com", "oauth2.googleapis.com"] },
   linkedin: { hosts: ["api.linkedin.com", "www.linkedin.com"] },

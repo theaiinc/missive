@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -28,6 +28,7 @@ import {
   PLATFORM_NAMES,
   PLATFORM_STYLE,
   canPrivateReply,
+  lastSeenId,
   messagingWindow,
   newClientKey,
   when,
@@ -352,7 +353,8 @@ function ThreadPane({ teamId, threadId, members }: { teamId: string; threadId: s
         refresh();
       })
       .catch((e) => toast.error(e instanceof Error ? e.message : "Couldn't do that"));
-  const retry = (item: OutboxItem) => act(item.kind, { text: item.payload.text, messageId: item.payload.targetId, hidden: item.payload.hidden });
+  const retry = (item: OutboxItem) => act(item.kind, { text: item.payload.text, messageId: item.payload.targetId, hidden: item.payload.hidden, tag: item.payload.tag });
+  const seenId = lastSeenId(detail.messages, t.peerReadAt);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -393,7 +395,10 @@ function ThreadPane({ teamId, threadId, members }: { teamId: string; threadId: s
       </header>
       <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-4">
         {detail.messages.map((m) => (
-          <Message key={m.id} m={m} accountName={detail.account?.name ?? "You"} members={byId} can={can} act={act} />
+          <Fragment key={m.id}>
+            <Message m={m} accountName={detail.account?.name ?? "You"} members={byId} can={can} act={act} />
+            {m.id === seenId && <p className="text-right text-[11px] text-muted-foreground">Seen</p>}
+          </Fragment>
         ))}
         {detail.outbox.map((item) => (
           <OutboxNotice key={item.id} item={item} onRetry={() => retry(item)} />

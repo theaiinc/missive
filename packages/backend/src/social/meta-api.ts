@@ -15,6 +15,18 @@ const GRAPH = "https://graph.facebook.com";
 
 /** Facebook Login scopes for connecting a Page's comments (Phase 1). */
 export const PAGE_COMMENT_SCOPES = ["pages_show_list", "pages_read_engagement", "pages_manage_engagement", "pages_manage_metadata", "pages_read_user_content"];
+/** Messenger (Phase 2): the Page's DMs and private replies to comments. Depends on pages_manage_metadata and pages_show_list. */
+export const MESSENGER_SCOPES = ["pages_messaging"];
+/** What one Facebook Login asks for: a Page joins the inbox for comments and Messenger at once. */
+export const META_LOGIN_SCOPES = [...PAGE_COMMENT_SCOPES, ...MESSENGER_SCOPES];
+
+/** Page webhook fields for comments. */
+export const FEED_WEBHOOK_FIELDS = ["feed"];
+/**
+ * Page webhook fields for Messenger. message_deliveries is left out on purpose:
+ * one event per message sent, and the inbox shows reads, not deliveries.
+ */
+export const MESSENGER_WEBHOOK_FIELDS = ["messages", "messaging_postbacks", "message_echoes", "message_reads"];
 
 /** How a failed Graph call should be handled (see classifyMetaError). */
 export type MetaErrorKind =
@@ -56,7 +68,9 @@ const AUTH_SUBCODES = new Set([458, 459, 460, 463, 464, 467, 492]);
  * on the post (368 with 1404102…), no permission for this object (10, 200…299).
  */
 const POLICY_CODES = new Set([10, 200, 230, 368, 551, 10900, 2018001, 2018108, 2018109, 2018278, 1545041, 2534022]);
-const POLICY_SUBCODES = new Set([33, 1705, 2018278, 2018001, 2018108, 1446036, 1404078, 1404102]);
+// Messenger: 2534022 outside the window, 2534025 private reply not allowed (already sent, or the comment is too old),
+// 1545041 person unavailable, 2018028 can't message non-testers before App Review.
+const POLICY_SUBCODES = new Set([33, 1705, 2018278, 2018001, 2018108, 2018028, 1446036, 1404078, 1404102, 1545041, 2534022, 2534025]);
 
 /** What to do about a Graph error, from Meta's error code and subcode. */
 export function classifyMetaError(httpStatus: number, code?: number, subcode?: number): MetaErrorKind {
@@ -85,6 +99,27 @@ export type GraphComment = {
   attachment?: { type?: string; media?: { image?: { src?: string } }; url?: string; target?: { id?: string } };
   comments?: { data: GraphComment[] };
 };
+/** A Messenger message as the Conversations API returns it (fields named in MESSAGE_FIELDS). */
+export type GraphMessage = {
+  id: string;
+  created_time?: string;
+  message?: string;
+  from?: { id: string; name?: string };
+  to?: { data?: { id: string; name?: string }[] };
+  // The attachments edge's shape (image_data.url, file_url, video_data.url) is from memory, UNVERIFIED in the Phase 0 research.
+  attachments?: { data?: { mime_type?: string; name?: string; file_url?: string; image_data?: { url?: string }; video_data?: { url?: string } }[] };
+};
+export type GraphConversation = { id: string; updated_time?: string; participants?: { data?: { id: string; name?: string }[] }; messages?: { data?: GraphMessage[] } };
+
+/** One Send API request body (POST /{page-id}/messages). */
+export type SendMessageBody = {
+  recipient: { id: string } | { comment_id: string };
+  messaging_type?: "RESPONSE" | "UPDATE" | "MESSAGE_TAG";
+  tag?: "HUMAN_AGENT";
+  message: { text: string; metadata?: string } | { attachment: { type: "image"; payload: { url: string; is_reusable?: boolean } }; metadata?: string };
+};
+export type SendMessageResult = { recipient_id?: string; message_id: string };
+
 export type GraphPost = { id: string; message?: string; permalink_url?: string; created_time?: string; updated_time?: string };
 export type ManagedPage = { id: string; name: string; accessToken: string; tasks: string[] };
 
@@ -225,6 +260,48 @@ export class MetaApi {
 
   like(objectId: string): Promise<{ success: boolean }> {
     return this.call("POST", `${objectId}/likes`);
+  }
+
+  // ── Messenger (as the Page; this client is created with target "messenger") ──
+
+  /**
+   * The Send API: one message to a person (recipient.id, their PSID) or a
+   * private reply to a comment (recipient.comment_id). The Page token goes in
+   * the Authorization header like every other call, never in the URL.
+   * Graph accepts "Authorization: Bearer" for Page tokens; the Send API page
+   * itself would not render during research and shows access_token as a query
+   * parameter, which we deliberately don't use (UNVERIFIED live).
+   */
+  async sendMessage(pageId: string, body: SendMessageBody): Promise<SendMessageResult> {
+    const res = await this.call<SendMessageResult>("POST", `${pageId}/messages`, undefined, body as unknown as Record<string, unknown>);
+    if (!res?.message_id) throw new MetaApiError("Graph POST :id/messages: no message_id in the answer", 200, undefined, undefined, "transient");
+    return res;
+  }
+
+  /**
+   * A person's name as the Page may see it (User Profile API, GET /{PSID}). Webhook messages carry
+   * no names, so a new DM thread asks once. first_name/last_name are the documented fields.
+   */
+  async profileName(psid: string): Promise<string | undefined> {
+    const res = await this.call<{ first_name?: string; last_name?: string }>("GET", psid, { fields: "first_name,last_name" });
+    return [res.first_name, res.last_name].filter(Boolean).join(" ").trim() || undefined;
+  }
+
+  /** The Page's Messenger conversations, most recently active first. */
+  async conversations(pageId: string, limit = 25): Promise<GraphConversation[]> {
+    const res = await this.call<{ data: GraphConversation[] }>("GET", `${pageId}/conversations`, { platform: "messenger", fields: "id,updated_time,participants", limit });
+    return res.data ?? [];
+  }
+
+  /**
+   * A conversation's newest messages. Meta only gives details for the 20 most
+   * recent messages of a thread; older ones answer "deleted", so 20 is the cap.
+   */
+  async conversationMessages(conversationId: string, limit = 20): Promise<GraphMessage[]> {
+    const res = await this.call<GraphConversation>("GET", conversationId, {
+      fields: `messages.limit(${Math.min(limit, 20)}){id,created_time,from,to,message,attachments}`,
+    });
+    return res.messages?.data ?? [];
   }
 }
 

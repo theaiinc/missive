@@ -1,3 +1,4 @@
+import { HttpException } from "@nestjs/common";
 import type { AttemptOutcome, OutboxRow } from "./social-outbox";
 import type { SocialAccountRow } from "./social-store";
 import type { SocialActionKind, SocialItem, SocialPlatform } from "./social-types";
@@ -18,6 +19,17 @@ export type AdapterContext = {
   saveCredentials(next: Credentials): Promise<void>;
 };
 
+/** What perform knows about the thread an action is in (rules like the Messenger window are checked again at send time). */
+export type ThreadInfo = {
+  threadKey: string;
+  authorExternalId: string | null;
+  authorName?: string | null;
+  postId: string | null;
+  /** When the other side last wrote (the Messenger 24 h / 7 d window). */
+  lastInboundAt?: string | null;
+  privateReplyAt?: string | null;
+};
+
 /** What a finished outbound action produced, so it shows at once (before or without its echo). */
 export type PerformResult = { platformId?: string; filed?: SocialItem };
 
@@ -26,7 +38,7 @@ export interface PlatformAdapter {
   /** The actions this platform supports (the UI hides the rest). */
   readonly actions: readonly SocialActionKind[];
   /** Does one outbox action. Throws a classified error (see outcomeOf) when it fails. */
-  perform(ctx: AdapterContext, row: OutboxRow, thread: { threadKey: string; authorExternalId: string | null; postId: string | null }): Promise<PerformResult>;
+  perform(ctx: AdapterContext, row: OutboxRow, thread: ThreadInfo): Promise<PerformResult>;
   /**
    * Comments or messages newer than `since`, for backfill, reconciliation
    * (missed webhooks) and polling-only platforms. `budget` caps the calls.
@@ -49,5 +61,14 @@ export function outcomeOf(error: unknown): Exclude<AttemptOutcome, { ok: true }>
   return { ok: false, kind, code, message: (e.message ?? String(error)).slice(0, 300) };
 }
 
-/** A rule the inbox enforces before sending (the platform would refuse anyway, with a vaguer reason). */
-export class SocialRuleError extends Error {}
+/**
+ * A rule the inbox enforces before sending (the platform would refuse anyway,
+ * with a vaguer reason). Thrown while queuing, it refuses the request (422)
+ * and nothing is queued; thrown while sending, the item is blocked, never retried.
+ */
+export class SocialRuleError extends HttpException {
+  constructor(message: string) {
+    super(message, 422);
+    this.name = "SocialRuleError";
+  }
+}

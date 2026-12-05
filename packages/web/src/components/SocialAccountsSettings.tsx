@@ -128,6 +128,7 @@ function TeamAccounts({ teamId, canModerate }: { teamId: string; canModerate: bo
           Connect a Facebook Page
         </Button>
       )}
+      {canModerate && <p className="text-xs text-muted-foreground">A Page joins for its comments and its Messenger messages, if you allow messaging when Facebook asks.</p>}
       {!canModerate && <p className="text-xs text-muted-foreground">Only the group's owner and moderators connect accounts.</p>}
     </div>
   );

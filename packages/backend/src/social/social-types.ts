@@ -47,13 +47,23 @@ export type SocialItem = {
   canReplyPrivately?: boolean;
   /** Messenger/IG: the app that sent an echo (ours or another inbox tool). */
   appId?: string;
+  /**
+   * Our own outbound item: the person it went to (a DM's PSID, a private
+   * reply's commenter), so a thread Missive starts still knows who it's with.
+   */
+  counterpartId?: string;
+  counterpartName?: string;
+  /** Messenger echo: the `metadata` our send carried (the outbox item's id), to find who sent it. */
+  echoRef?: string;
 };
 
 /** What a webhook or poll says happened. */
 export type SocialChange =
   | { type: "upsert"; item: SocialItem }
   | { type: "remove"; platform: SocialPlatform; accountExternalId: string; messageId: string }
-  | { type: "hidden"; platform: SocialPlatform; accountExternalId: string; messageId: string; hidden: boolean };
+  | { type: "hidden"; platform: SocialPlatform; accountExternalId: string; messageId: string; hidden: boolean }
+  /** Messenger message_reads: the person has seen everything the account sent up to `at`. */
+  | { type: "read"; platform: SocialPlatform; accountExternalId: string; threadKey: string; at: string };
 
 /** What the team can do to a thread or one of its messages. */
 export type SocialActionKind = "reply" | "comment" | "private_reply" | "dm" | "hide" | "delete" | "like";
@@ -69,4 +79,6 @@ export type OutboxPayload = {
   tag?: "HUMAN_AGENT";
   /** An image to send with it (a public URL Meta fetches). */
   imageUrl?: string;
+  /** ISO time after which it must not go (a private reply: 7 days after the comment). */
+  notAfter?: string;
 };

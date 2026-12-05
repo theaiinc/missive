@@ -179,6 +179,13 @@ export class SocialOutbox {
     return rows[0] ? rowToOutbox(team, rows[0]) : null;
   }
 
+  /** The item queued under an idempotency key (a private reply's fixed key: one per comment). */
+  async byKey(key: string): Promise<OutboxRow | null> {
+    const team = requireTeamId();
+    const { rows } = await this.pg.query(`SELECT * FROM social_outbox WHERE owner_id = $1 AND idempotency_key = $2`, [team, key]);
+    return rows[0] ? rowToOutbox(team, rows[0]) : null;
+  }
+
   /** Sends that stopped on a reconnect: they go again once the account is back. */
   async retryBlockedAuth(accountId: string): Promise<number> {
     const { rowCount } = await this.pg.query(
