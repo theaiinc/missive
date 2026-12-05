@@ -4,6 +4,7 @@ import { DataCipher } from "../../core/src/crypto";
 import { AI_MODEL, WRITING_MODEL, aiUsage, chatCompletions, type AiEnv } from "./ai";
 import { imageProxy } from "./image-proxy";
 import { STUCK_AFTER_MS, rolloutStep, type RolloutState } from "./rollout";
+import { metaHandshake, metaWebhook, retryPendingSocial, type ForwardEvent } from "./social";
 
 export { AiBudget } from "./ai";
 
@@ -83,6 +84,13 @@ export interface Env extends AiEnv {
   BOOKKEEPER_URL?: string;
   BOOKKEEPER_BILLS_CLIENT_ID?: string;
   BOOKKEEPER_BILLS_CLIENT_SECRET?: string;
+  /**
+   * Optional: social inbox webhooks from Meta (src/social.ts). The Meta app's
+   * App Secret (checks X-Hub-Signature-256) and the Verify Token set in its
+   * webhook settings. /hooks/social/meta answers 503 / 403 until they're set.
+   */
+  META_APP_SECRET?: string;
+  META_VERIFY_TOKEN?: string;
 }
 
 /** The backend reads which address a request came in on from this (auth/sites.ts). */
@@ -196,6 +204,23 @@ export class MissiveApi extends Container<Env> {
 }
 
 const api = (env: Env) => env.API.getByName(INSTANCE);
+
+/** Hands a kept social event to the API, proving it's this Worker like inbound mail does (INBOUND_SECRET). */
+const forwardSocial =
+  (env: Env): ForwardEvent =>
+  (body, id, platform) =>
+    api(env).fetch(
+      new Request(`${env.APP_URL}/internal/social-events`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${env.INBOUND_SECRET}`,
+          "content-type": "application/json",
+          "x-social-event-id": id,
+          "x-social-platform": platform,
+        },
+        body,
+      })
+    );
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
@@ -303,16 +328,27 @@ export default {
    * Every minute (wrangler.jsonc triggers): keeps the API container awake, so
    * its scheduler keeps syncing connected accounts. Asleep, nothing syncs
    * until someone opens the app, and new Gmail mail shows up late.
+   * Also retries social webhook events the API hasn't taken yet (src/social.ts).
    */
   async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
     const reported = await runningBuild(env);
+    await retryPendingSocial(env, forwardSocial(env)).catch((e: unknown) =>
+      console.error("Social event retry pass failed", { reason: e instanceof Error ? e.message : String(e) })
+    );
     if (!env.MISSIVE_BUILD || reported === undefined) return;
     // Stopped for being an older build: start the new one now rather than at the next request.
     if (await api(env).ensureBuild(env.MISSIVE_BUILD, reported)) await runningBuild(env);
   },
 
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
+    // Social platforms' webhooks (src/social.ts): verified and kept here, then handed to the API.
+    if (url.pathname === "/hooks/social/meta") {
+      if (request.method === "GET") return metaHandshake(url, env.META_VERIFY_TOKEN);
+      if (request.method === "POST") return metaWebhook(request, env, forwardSocial(env), (p) => ctx.waitUntil(p));
+      return json({ error: "Method not allowed" }, 405);
+    }
+    if (url.pathname.startsWith("/hooks/")) return json({ error: "Not found" }, 404);
     if (url.pathname === "/internal/send" && request.method === "POST") return send(request, env);
     // Mail a relay Worker received for its domain (relay/); 404 tells it to forward or reject.
     if (url.pathname === "/internal/inbound" && request.method === "POST") {

@@ -64,7 +64,8 @@ export class PostgresService implements OnModuleInit {
    * written (or MEMO_TTL_MS passes). Callers get their own copy.
    */
   async memo<T>(key: string, load: () => Promise<T>): Promise<T> {
-    const full = `${currentUser()?.id ?? "-"}|${key}`;
+    const user = currentUser();
+    const full = `${user?.id ?? "-"}|${user?.teamId ?? ""}|${key}`;
     const hit = this.memos.get(full);
     if (hit && hit.version === this.version && Date.now() - hit.at < MEMO_TTL_MS) {
       return structuredClone((await hit.value) as T);
@@ -159,15 +160,20 @@ export class PostgresService implements OnModuleInit {
    * Runs a query for the current user (see runAsUser). It runs as the
    * restricted missive_app role with app.user_id set, so row-level security
    * only shows and accepts that user's rows. With no user it sees nothing.
+   * Inside runAsTeam, app.team_id is set too, so the team's rows are visible
+   * when the user is in its group.
    */
   async query(text: string, params?: any[]) {
     const user = currentUser();
     const userId = user && UUID.test(user.id) ? user.id : "";
+    const teamId = user?.teamId && UUID.test(user.teamId) ? user.teamId : "";
     const client = await this.pool.connect();
     try {
-      // userId is a validated UUID (or empty), so it's safe inline; this keeps
-      // the setup to one round trip.
-      await client.query(`BEGIN; SET LOCAL ROLE missive_app; SELECT set_config('app.user_id', '${userId}', true);`);
+      // userId and teamId are validated UUIDs (or empty), so they're safe
+      // inline; this keeps the setup to one round trip.
+      await client.query(
+        `BEGIN; SET LOCAL ROLE missive_app; SELECT set_config('app.user_id', '${userId}', true), set_config('app.team_id', '${teamId}', true);`
+      );
       const result = await client.query(text, params);
       await client.query("COMMIT");
       return result;

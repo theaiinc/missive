@@ -27,7 +27,12 @@ export const ConnectorProvider = z.enum([
   "wecom", // 企业微信: a self-built app and WeChat Customer Service
   "zalo", // a Zalo Official Account
   "zalobot", // a Zalo Bot (bot.zaloplatforms.com), made from a personal Zalo account
-  "facebook",
+  "facebook", // a Facebook Page's comments (social inbox)
+  "messenger", // a Facebook Page's Messenger conversations
+  "instagram", // an Instagram professional account's comments and DMs
+  "youtube", // a YouTube channel's comments
+  "linkedin", // a LinkedIn company Page's comments
+  "tiktok", // a TikTok business account's comments
   "whatsapp",
   "crm",
   "helpdesk",

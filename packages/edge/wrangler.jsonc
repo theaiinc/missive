@@ -15,6 +15,9 @@
   // Optional, for rule "webhook" actions: RULE_WEBHOOK_TARGETS (JSON, https
   // origin → secret name, e.g. {"https://llm.valefront.com":"RULE_WEBHOOK_SECRET_VALEFRONT"})
   // and that RULE_WEBHOOK_SECRET_<NAME> secret (the HMAC key).
+  // Optional, for the social inbox's Meta webhooks at /hooks/social/meta
+  // (src/social.ts): META_APP_SECRET (the Meta app's App Secret) and
+  // META_VERIFY_TOKEN (the Verify Token entered in its webhook settings).
   // The organizer and chat assistant run on Workers AI through /internal/ai (src/ai.ts).
   // Deploy: pnpm --filter @theaiinc/missive-edge run deploy (needs Docker).
   "name": "missive",
@@ -28,7 +31,7 @@
     "directory": "../web/dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*", "/auth/*", "/internal/*", "/img"]
+    "run_worker_first": ["/api/*", "/auth/*", "/internal/*", "/hooks/*", "/img"]
   },
   "containers": [
     {
@@ -60,8 +63,9 @@
   // Keeps the API awake so connected accounts sync every minute (see scheduled()).
   "triggers": { "crons": ["* * * * *"] },
   "send_email": [{ "name": "EMAIL" }],
-  // Every inbound message is kept here first, so a message isn't lost if the
-  // API is down; objects expire after 30 days (bucket lifecycle rule).
+  // Every inbound message (and social webhook event, under social/) is kept
+  // here first, so nothing is lost if the API is down; objects expire after
+  // 30 days (bucket lifecycle rule).
   "r2_buckets": [{ "binding": "INBOUND", "bucket_name": "missive-inbound" }],
   "vars": {
     "APP_URL": "https://missive.theaiinc.com",
