@@ -1,6 +1,6 @@
 import { BadRequestException, Body, Controller, Headers, HttpCode, Post, UnauthorizedException } from "@nestjs/common";
 import { timingSafeEqual } from "node:crypto";
-import { LinkedInEventError, SocialEventError, SocialEventsService } from "./social-events";
+import { LinkedInEventError, SocialEventError, SocialEventsService, TikTokEventError } from "./social-events";
 
 function bearerMatches(header: string | undefined, secret: string | undefined): boolean {
   if (!secret || secret.length < 32 || !header?.startsWith("Bearer ")) return false;
@@ -32,12 +32,13 @@ export class SocialEventsController {
     @Body() body: unknown,
   ) {
     if (!bearerMatches(authorization, process.env.INBOUND_SECRET)) throw new UnauthorizedException();
-    if (platform !== "meta" && platform !== "linkedin") throw new BadRequestException("Unsupported platform");
+    if (platform !== "meta" && platform !== "linkedin" && platform !== "tiktok") throw new BadRequestException("Unsupported platform");
     const id = /^[\w-]{1,64}$/.test(eventId ?? "") ? eventId! : "-";
     try {
+      if (platform === "tiktok") return await this.events.handleTikTok(body, id);
       return platform === "linkedin" ? await this.events.handleLinkedIn(body, id) : await this.events.handleMeta(body, id);
     } catch (e) {
-      if (e instanceof SocialEventError || e instanceof LinkedInEventError) throw new BadRequestException(e.message);
+      if (e instanceof SocialEventError || e instanceof LinkedInEventError || e instanceof TikTokEventError) throw new BadRequestException(e.message);
       throw e;
     }
   }

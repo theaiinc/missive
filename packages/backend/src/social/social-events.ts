@@ -7,6 +7,7 @@ import { SocialStore } from "./social-store";
 import { SocialService } from "./social.service";
 import type { SocialPlatform } from "./social-types";
 import { LinkedInEventError, parseLinkedInEvent } from "./linkedin-normalize";
+import { parseTikTokEvent, TikTokEventError, tiktokEventKey } from "./tiktok-normalize";
 
 /**
  * Social webhook events handed over by the edge Worker (/hooks/social/meta →
@@ -36,6 +37,9 @@ export class SocialEventError extends Error {}
 
 /** A LinkedIn webhook body that can never be handled (the controller answers 400). */
 export { LinkedInEventError };
+
+/** A TikTok webhook body that can never be handled (the controller answers 400). */
+export { TikTokEventError };
 
 /** A Meta webhook body (Graph API "object" + "entry"), or throws SocialEventError. */
 export function parseMetaEvent(body: unknown): MetaEvent {
@@ -192,6 +196,54 @@ export class SocialEventsService {
     if (result.routed) this.log.log(`linkedin event ${eventId}: ${result.routed} notification(s) ${JSON.stringify(actions)}`);
     if (result.unrouted) this.log.warn(`linkedin event ${eventId}: ${result.unrouted} notification(s) for no connected organization`);
     await this.prune(new Set(rows.map((r: any) => r.owner_id as string)));
+    return result;
+  }
+
+  /**
+   * One TikTok webhook event. comment.update is routed by user_openid (the
+   * business account), deduplicated on comment + action + time (TikTok
+   * retries failed deliveries), and filed as the team. Other events (none
+   * subscribed) are acknowledged and ignored.
+   */
+  async handleTikTok(body: unknown, eventId: string): Promise<SocialEventsResult> {
+    const event = parseTikTokEvent(body);
+    const result: SocialEventsResult = { entries: 1, routed: 0, duplicates: 0, unrouted: 0 };
+    const key = tiktokEventKey(event);
+    if (!event.content || !key) {
+      this.log.log(`tiktok event ${eventId}: ignored ${/^[\w.]{1,64}$/.test(event.event) ? event.event : "other"}`);
+      return { ...result, entries: 0 };
+    }
+    // The only query without a user: which team inbox the account files into.
+    const { rows } = await this.pg.systemQuery(
+      `SELECT id, owner_id, platform, external_id FROM social_accounts
+        WHERE external_id = $1 AND platform = 'tiktok' AND status <> 'disabled'`,
+      [event.userOpenId],
+    );
+    const account = rows[0] as { id: string; owner_id: string } | undefined;
+    if (!account) {
+      this.log.warn(`tiktok event ${eventId}: for no connected account`);
+      return { ...result, unrouted: 1 };
+    }
+    const content = event.content;
+    const fresh = await runAsTeam(account.owner_id, null, async () => {
+      const inserted = await this.pg.query(`INSERT INTO social_events_seen (platform, event_key) VALUES ('tiktok', $1) ON CONFLICT DO NOTHING RETURNING 1`, [key]);
+      if (inserted.rowCount !== 1) return false;
+      try {
+        const row = await this.store.account(account.id);
+        if (row) await this.social.ingestTikTok(row, content);
+      } catch (e) {
+        // Not handled after all: the Worker's retry must not look like a redelivery.
+        await this.pg.query(`DELETE FROM social_events_seen WHERE platform = 'tiktok' AND event_key = $1`, [key]);
+        throw e;
+      }
+      return true;
+    });
+    if (fresh) result.routed = 1;
+    else result.duplicates = 1;
+    // Shapes only: never content, ids of people, or tokens.
+    const action = /^[a-z_]{1,32}$/.test(content.comment_action) ? content.comment_action : "other";
+    if (fresh) this.log.log(`tiktok event ${eventId}: comment ${action}`);
+    await this.prune(new Set([account.owner_id]));
     return result;
   }
 

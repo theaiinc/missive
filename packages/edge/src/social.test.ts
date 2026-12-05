@@ -11,7 +11,10 @@ import {
   metaHandshake,
   metaWebhook,
   retryPendingSocial,
+  tiktokWebhook,
+  TIKTOK_SIGNATURE_TOLERANCE_S,
   verifyMetaSignature,
+  verifyTikTokSignature,
   type ForwardEvent,
   type SocialEnv,
 } from "./social";
@@ -20,6 +23,7 @@ const APP_SECRET = "meta-app-secret-for-tests";
 const VERIFY_TOKEN = "verify-token-for-tests";
 const DATA_KEY = "test-key-0123456789abcdef0123456789abcdef";
 const LI_SECRET = "linkedin-client-secret-for-tests";
+const TT_SECRET = "tiktok-app-secret-for-tests";
 
 const BODY = JSON.stringify({
   object: "page",
@@ -79,7 +83,7 @@ function apiAnswering(status: number | "down") {
 
 beforeEach(() => {
   bucket = new FakeBucket();
-  env = { INBOUND: bucket as unknown as R2Bucket, MISSIVE_DATA_KEY: DATA_KEY, META_APP_SECRET: APP_SECRET, META_VERIFY_TOKEN: VERIFY_TOKEN, LINKEDIN_CLIENT_SECRET: LI_SECRET };
+  env = { INBOUND: bucket as unknown as R2Bucket, MISSIVE_DATA_KEY: DATA_KEY, META_APP_SECRET: APP_SECRET, META_VERIFY_TOKEN: VERIFY_TOKEN, LINKEDIN_CLIENT_SECRET: LI_SECRET, TIKTOK_APP_SECRET: TT_SECRET };
   pending = [];
   for (const m of ["log", "warn", "error"] as const) vi.spyOn(console, m).mockImplementation(() => undefined);
 });
@@ -322,5 +326,91 @@ describe("linkedinWebhook", () => {
     expect(api.received.map((r) => r.platform)).toEqual(["linkedin"]);
     const logged = JSON.stringify([...vi.mocked(console.warn).mock.calls, ...vi.mocked(console.error).mock.calls, ...vi.mocked(console.log).mock.calls]);
     expect(logged).not.toMatch(/Great post|linkedin-client-secret|urn:li:person/);
+  });
+});
+
+// TikTok's comment.update, as documented: `content` is a JSON string whose ids exceed 2^53.
+const TT_BODY = JSON.stringify({
+  client_key: "bwo1m23456a7k89",
+  event: "comment.update",
+  create_time: 1_800_000_000,
+  user_openid: "_000abTikTokBusiness",
+  content: JSON.stringify({ comment_action: "insert", text: "Love this video" }).replace("{", '{"comment_id":7247303576418566913,"video_id":7203946942097902849,'),
+});
+const T_NOW = 1_800_000_100_000;
+const ttSign = (body: string, t = Math.floor(T_NOW / 1000), secret = TT_SECRET) => `t=${t},s=${createHmac("sha256", secret).update(`${t}.${body}`).digest("hex")}`;
+const ttPost = (body: string, signature: string | null) =>
+  new Request("https://missive.theaiinc.com/hooks/social/tiktok", {
+    method: "POST",
+    headers: signature ? { "tiktok-signature": signature, "content-type": "application/json" } : { "content-type": "application/json" },
+    body,
+  });
+
+describe("verifyTikTokSignature", () => {
+  const raw = new TextEncoder().encode(TT_BODY);
+
+  it("accepts the hex HMAC-SHA256 of t + '.' + the raw body under the app secret, in either part order", async () => {
+    expect(await verifyTikTokSignature(TT_SECRET, raw, ttSign(TT_BODY), T_NOW)).toBe(true);
+    const [t, s] = ttSign(TT_BODY).split(",");
+    expect(await verifyTikTokSignature(TT_SECRET, raw, `${s}, ${t}`, T_NOW)).toBe(true);
+    expect(await verifyTikTokSignature(TT_SECRET, raw, ttSign(TT_BODY).toUpperCase().replace("T=", "t=").replace("S=", "s="), T_NOW)).toBe(true);
+  });
+
+  it("refuses a tampered body, another secret, a timestamp swapped after signing, and a bare-body MAC", async () => {
+    expect(await verifyTikTokSignature(TT_SECRET, new TextEncoder().encode(TT_BODY.replace("Love", "Hate")), ttSign(TT_BODY), T_NOW)).toBe(false);
+    expect(await verifyTikTokSignature(TT_SECRET, raw, ttSign(TT_BODY, undefined, "someone-elses-secret"), T_NOW)).toBe(false);
+    const t = Math.floor(T_NOW / 1000);
+    const s = ttSign(TT_BODY, t).split(",")[1];
+    expect(await verifyTikTokSignature(TT_SECRET, raw, `t=${t + 1},${s}`, T_NOW)).toBe(false);
+    expect(await verifyTikTokSignature(TT_SECRET, raw, `t=${t},s=${createHmac("sha256", TT_SECRET).update(TT_BODY).digest("hex")}`, T_NOW)).toBe(false);
+  });
+
+  it("refuses a stale or future timestamp (replay), and a malformed or missing header or secret", async () => {
+    const t = Math.floor(T_NOW / 1000);
+    expect(await verifyTikTokSignature(TT_SECRET, raw, ttSign(TT_BODY, t - TIKTOK_SIGNATURE_TOLERANCE_S + 5), T_NOW)).toBe(true);
+    expect(await verifyTikTokSignature(TT_SECRET, raw, ttSign(TT_BODY, t - TIKTOK_SIGNATURE_TOLERANCE_S - 5), T_NOW)).toBe(false);
+    expect(await verifyTikTokSignature(TT_SECRET, raw, ttSign(TT_BODY, t + TIKTOK_SIGNATURE_TOLERANCE_S + 5), T_NOW)).toBe(false);
+    expect(await verifyTikTokSignature(TT_SECRET, raw, ttSign(TT_BODY).split(",")[1]!, T_NOW)).toBe(false);
+    expect(await verifyTikTokSignature(TT_SECRET, raw, `t=${t},s=nothex`, T_NOW)).toBe(false);
+    expect(await verifyTikTokSignature(TT_SECRET, raw, `sha256=${ttSign(TT_BODY).split("s=")[1]}`, T_NOW)).toBe(false);
+    expect(await verifyTikTokSignature(TT_SECRET, raw, null, T_NOW)).toBe(false);
+    expect(await verifyTikTokSignature(undefined, raw, ttSign(TT_BODY), T_NOW)).toBe(false);
+  });
+});
+
+describe("tiktokWebhook", () => {
+  it("keeps a signed event encrypted (the raw bytes, so the big ids survive), answers 200, and hands it to the API as tiktok", async () => {
+    const api = apiAnswering(200);
+    const response = await tiktokWebhook(ttPost(TT_BODY, ttSign(TT_BODY)), env, api.forward, waitUntil, T_NOW);
+    expect(response.status).toBe(200);
+    const [key] = bucket.keys(PENDING);
+    expect(new TextDecoder().decode(bucket.objects.get(key!)!.bytes)).not.toContain("Love this video");
+    expect(bucket.objects.get(key!)!.customMetadata?.platform).toBe("tiktok");
+    await settle();
+    expect(api.received).toEqual([{ body: TT_BODY, id: key!.slice(PENDING.length, -5), platform: "tiktok" }]);
+    expect(api.received[0]!.body).toContain("7247303576418566913");
+    expect(bucket.keys(DONE)).toHaveLength(1);
+  });
+
+  it("refuses a bad, stale or missing signature without keeping anything, and answers 503 without a secret", async () => {
+    const api = apiAnswering(200);
+    expect((await tiktokWebhook(ttPost(TT_BODY, ttSign(TT_BODY, undefined, "wrong")), env, api.forward, waitUntil, T_NOW)).status).toBe(401);
+    expect((await tiktokWebhook(ttPost(TT_BODY, ttSign(TT_BODY, Math.floor(T_NOW / 1000) - 3600)), env, api.forward, waitUntil, T_NOW)).status).toBe(401);
+    expect((await tiktokWebhook(ttPost(TT_BODY, null), env, api.forward, waitUntil, T_NOW)).status).toBe(401);
+    expect((await tiktokWebhook(ttPost(TT_BODY, ttSign(TT_BODY)), { ...env, TIKTOK_APP_SECRET: undefined }, api.forward, waitUntil, T_NOW)).status).toBe(503);
+    await settle();
+    expect(bucket.objects.size).toBe(0);
+    expect(api.received).toEqual([]);
+  });
+
+  it("the cron retries a kept TikTok event as tiktok, and never logs its content or the secret", async () => {
+    await tiktokWebhook(ttPost(TT_BODY, ttSign(TT_BODY)), env, apiAnswering("down").forward, waitUntil, T_NOW);
+    await tiktokWebhook(ttPost(TT_BODY, ttSign(TT_BODY, undefined, "wrong")), env, apiAnswering("down").forward, waitUntil, T_NOW);
+    await settle();
+    const api = apiAnswering(200);
+    expect(await retryPendingSocial(env, api.forward, Date.now() + RETRY_AFTER_MS + 1_000)).toMatchObject({ done: 1 });
+    expect(api.received.map((r) => r.platform)).toEqual(["tiktok"]);
+    const logged = JSON.stringify([...vi.mocked(console.warn).mock.calls, ...vi.mocked(console.error).mock.calls, ...vi.mocked(console.log).mock.calls]);
+    expect(logged).not.toMatch(/Love this video|tiktok-app-secret|_000abTikTok/);
   });
 });

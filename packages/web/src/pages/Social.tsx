@@ -29,6 +29,7 @@ import {
   PLATFORM_STYLE,
   canDeleteMessage,
   canPrivateReply,
+  deletesOwnOnly,
   lastSeenId,
   messagingWindow,
   newClientKey,
@@ -148,7 +149,7 @@ function Inbox({ teamId, inbox, activeId, members }: { teamId: string; inbox: So
           ))}
         </section>
       ))}
-      {empty && <p className="p-6 text-sm text-muted-foreground">Nothing waiting. New comments show up here within seconds (YouTube's within about 5 minutes; LinkedIn's within 30 minutes when its webhook isn't set up).</p>}
+      {empty && <p className="p-6 text-sm text-muted-foreground">Nothing waiting. New comments show up here within seconds (YouTube's within about 5 minutes; LinkedIn's within 30 minutes and TikTok's within 15 when their webhooks aren't set up). TikTok DMs aren't available through TikTok's API.</p>}
     </div>
   );
 }
@@ -183,12 +184,13 @@ function Message({ m, accountName, members, can, act }: { m: SocialMessage; acco
   const by = m.sentBy ? members.get(m.sentBy) : undefined;
   // LinkedIn deletes only the Page's own comments (and names no commenters).
   const linkedin = m.provider === "linkedin";
-  const showDelete = can("delete") && (ours ? linkedin : canDeleteMessage(m.provider as SocialPlatform, "inbound"));
+  const tiktok = m.provider === "tiktok";
+  const showDelete = can("delete") && (ours ? deletesOwnOnly(m.provider as SocialPlatform) : canDeleteMessage(m.provider as SocialPlatform, "inbound"));
   return (
     <div className={cn("group flex", ours ? "justify-end" : "justify-start")}>
       <div className={cn("max-w-[80%] rounded-lg px-3 py-2 text-sm", ours ? "bg-primary text-primary-foreground" : "bg-muted text-foreground", (m.hidden || deleted) && "opacity-60")}>
         <div className="mb-0.5 flex items-center gap-2 text-[11px] opacity-80">
-          <span className="font-medium">{ours ? accountName : (m.from.name ?? (linkedin ? "LinkedIn member" : "Someone"))}</span>
+          <span className="font-medium">{ours ? accountName : (m.from.name ?? (linkedin ? "LinkedIn member" : tiktok ? "TikTok user" : "Someone"))}</span>
           {ours && by && <span>· {by.name ?? by.email}</span>}
           <time dateTime={m.receivedAt}>{when(m.receivedAt)}</time>
           {m.hidden && <span className="rounded bg-background/40 px-1">{youtube ? "held for review" : "hidden"}</span>}
@@ -230,12 +232,14 @@ function Message({ m, accountName, members, can, act }: { m: SocialMessage; acco
               <button
                 type="button"
                 className="rounded p-0.5 hover:bg-background/40"
-                aria-label={youtube ? "Remove the comment from the video" : linkedin ? "Delete the Page's comment" : "Delete the comment"}
+                aria-label={youtube ? "Remove the comment from the video" : linkedin ? "Delete the Page's comment" : tiktok ? "Delete the account's comment" : "Delete the comment"}
                 onClick={() => {
                   const ask = youtube
                     ? "Remove this comment from the video? YouTube rejects it; this can't be undone."
                     : linkedin
                       ? "Delete the Page's comment on LinkedIn? This can't be undone."
+                      : tiktok
+                        ? "Delete the account's comment on TikTok? This can't be undone."
                       : "Delete this comment on the platform? This can't be undone.";
                   if (window.confirm(ask)) act("delete", { messageId: m.providerMessageId });
                 }}

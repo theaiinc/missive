@@ -68,6 +68,7 @@ const shortDate = (iso: string) => new Date(iso).toLocaleDateString("en-US", { m
  * Null for other platforms, or before the first check.
  */
 export function webhookLabel(account: Pick<SocialAccount, "platform" | "state" | "webhookExpiresAt">, now = Date.now()): { text: string; warn: boolean } | null {
+  if (account.platform === "tiktok") return tiktokWebhookLabel(account, now);
   if (account.platform !== "linkedin") return null;
   const { subscriptionStatus: status, subscriptionError, grantExpiresAt } = account.state ?? {};
   const until = account.webhookExpiresAt;
@@ -78,6 +79,22 @@ export function webhookLabel(account: Pick<SocialAccount, "platform" | "state" |
   if (Date.parse(until) <= now) return { text: `Webhook subscription ended ${shortDate(until)}. Reconnect the Page.`, warn: true };
   const soon = status === "expiring" || Date.parse(until) - now < 14 * 86_400_000;
   return { text: `Webhook subscription until ${shortDate(until)}.${reconnectBy || (soon ? " Reconnect the Page to renew it." : "")}`, warn: soon || !!reconnectBy };
+}
+
+/**
+ * A TikTok account's comment webhook for Settings (an app-wide subscription
+ * with no end date): set up, failing, or not set up on this server (comments
+ * are then checked every 15 minutes), and the yearly re-sign-in when it's near.
+ */
+function tiktokWebhookLabel(account: Pick<SocialAccount, "state">, now: number): { text: string; warn: boolean } | null {
+  const { subscriptionStatus: status, subscriptionError, grantExpiresAt } = account.state ?? {};
+  const ended = grantExpiresAt && Date.parse(grantExpiresAt) <= now;
+  const reconnectBy = grantExpiresAt && !ended && Date.parse(grantExpiresAt) - now < 14 * 86_400_000 ? ` Reconnect before ${shortDate(grantExpiresAt)} (TikTok asks every year).` : "";
+  if (ended) return { text: `TikTok's sign-in ended ${shortDate(grantExpiresAt)}. Reconnect the account.`, warn: true };
+  if (status === "not_configured") return { text: `Webhook not set up on this server; comments are checked every 15 minutes.${reconnectBy}`, warn: !!reconnectBy };
+  if (status === "error") return { text: `Comment webhook failed: ${subscriptionError ?? "unknown error"}. Comments are checked every 15 minutes.${reconnectBy}`, warn: true };
+  if (status === "active") return { text: `New comments arrive by webhook within about 5 minutes.${reconnectBy}`, warn: !!reconnectBy };
+  return reconnectBy ? { text: reconnectBy.trim(), warn: true } : null;
 }
 
 /** A YouTube channel's quota for Settings: "1,234 of 10,000 units today", and how full it is. Null for other platforms. */
@@ -133,6 +150,8 @@ export function textLimit(platform: SocialPlatform, kind: "reply" | "dm" | "priv
   if (platform === "youtube") return 10_000;
   // LinkedIn comments (UNVERIFIED: the commonly cited limit; the server enforces the same).
   if (platform === "linkedin") return 1250;
+  // TikTok comment replies (the reply endpoint's limit as researched; the server enforces the same).
+  if (platform === "tiktok") return 1200;
   return undefined;
 }
 
@@ -265,9 +284,14 @@ export function lastSeenId(messages: Pick<Missive, "id" | "direction" | "receive
   return seen;
 }
 
-/** Whether a message can be deleted: LinkedIn deletes only the Page's own comments (the API deletes as the organization). */
+/** Platforms whose API deletes only the account's own comments: LinkedIn (as the organization) and TikTok (others' can only be hidden). */
+export function deletesOwnOnly(platform: SocialPlatform): boolean {
+  return platform === "linkedin" || platform === "tiktok";
+}
+
+/** Whether a message can be deleted: on LinkedIn and TikTok only the account's own comments. */
 export function canDeleteMessage(platform: SocialPlatform, direction: "inbound" | "outbound"): boolean {
-  return platform !== "linkedin" || direction === "outbound";
+  return !deletesOwnOnly(platform) || direction === "outbound";
 }
 
 /** Short relative time for lists. */

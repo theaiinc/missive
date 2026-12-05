@@ -109,6 +109,38 @@ export class SocialController {
     return this.social.connectOrganizations(state, Array.isArray(body?.organizationIds) ? body.organizationIds.map(String) : []);
   }
 
+  /** TikTok sign-in for the team's business account (comments only): the browser goes to the returned URL. */
+  @Post("teams/:teamId/tiktok/authorize")
+  tiktokAuthorize(@Param("teamId") teamId: string) {
+    return this.social.tiktokAuthorize(teamId);
+  }
+
+  /**
+   * TikTok's redirect after the consent page (the app's TikTok account holder
+   * redirect URL, registered with a trailing slash). The code arrives as
+   * `auth_code` (API for Business) or `code`.
+   */
+  @Get("tiktok/callback")
+  async tiktokCallback(
+    @Query("auth_code") authCode: string | undefined,
+    @Query("code") code: string | undefined,
+    @Query("state") state: string | undefined,
+    @Query("error") error: string | undefined,
+    @Res() res: Response,
+  ) {
+    res.redirect(302, await this.social.tiktokCallback(authCode || code, state, error));
+  }
+
+  @Get("tiktok/pending/:state")
+  pendingTikTokAccounts(@Param("state") state: string) {
+    return this.social.pendingTikTokAccounts(state);
+  }
+
+  @Post("tiktok/pending/:state")
+  connectTikTokAccounts(@Param("state") state: string, @Body() body: { accountIds: string[] }) {
+    return this.social.connectTikTokAccounts(state, Array.isArray(body?.accountIds) ? body.accountIds.map(String) : []);
+  }
+
   @Get("teams/:teamId/inbox")
   inbox(@Param("teamId") teamId: string, @Query("status") status?: string) {
     return this.social.inbox(teamId, status === "done" || status === "all" ? status : "open");
