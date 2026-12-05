@@ -27,6 +27,9 @@
   // LINKEDIN_APP_ID (vars) and LINKEDIN_CLIENT_SECRET (a secret, which the Worker also uses
   // for LinkedIn's webhook challenge and X-LI-Signature at /hooks/social/linkedin) to
   // connect LinkedIn company Pages (redirect https://missive.theaiinc.com/api/v1/social/linkedin/callback),
+  // TIKTOK_APP_ID and TIKTOK_WEBHOOK_URL (vars) and TIKTOK_APP_SECRET (a secret, which the
+  // Worker also uses for TikTok-Signature at /hooks/social/tiktok) to connect TikTok business
+  // accounts for their comments (redirect https://missive.theaiinc.com/api/v1/social/tiktok/callback/),
   // and, optionally, ARGUS_URL,
   // ARGUS_CLIENT_ID and ARGUS_CLIENT_SECRET for Argus call tracking.
   // The organizer and chat assistant run on Workers AI through /internal/ai (src/ai.ts).

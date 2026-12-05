@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   canDeleteMessage,
+  deletesOwnOnly,
   canPrivateReply,
   formatRemaining,
   groupAccounts,
@@ -188,5 +189,31 @@ describe("LinkedIn in the UI", () => {
     expect(canDeleteMessage("linkedin", "outbound")).toBe(true);
     expect(canDeleteMessage("linkedin", "inbound")).toBe(false);
     expect(canDeleteMessage("facebook", "inbound")).toBe(true);
+  });
+});
+
+describe("TikTok in the UI", () => {
+  const tt = (state: SocialAccount["state"]) => ({ platform: "tiktok" as const, state, webhookExpiresAt: null });
+  const days = (d: number) => new Date(NOW + d * 86_400_000).toISOString();
+
+  it("says whether comments come by webhook or by the 15-minute check, and when the webhook fails", () => {
+    expect(webhookLabel(tt({ subscriptionStatus: "active", grantExpiresAt: days(300) }), NOW)).toEqual({ text: "New comments arrive by webhook within about 5 minutes.", warn: false });
+    expect(webhookLabel(tt({ subscriptionStatus: "not_configured" }), NOW)).toMatchObject({ warn: false, text: expect.stringMatching(/every 15 minutes/) });
+    expect(webhookLabel(tt({ subscriptionStatus: "error", subscriptionError: "Permission denied" }), NOW)).toMatchObject({ warn: true, text: expect.stringMatching(/failed: Permission denied/) });
+    expect(webhookLabel(tt({}), NOW)).toBeNull();
+  });
+
+  it("asks for the yearly reconnect in time, and says when the sign-in has ended", () => {
+    expect(webhookLabel(tt({ subscriptionStatus: "active", grantExpiresAt: days(5) }), NOW)).toMatchObject({ warn: true, text: expect.stringMatching(/Reconnect before .*TikTok asks every year/) });
+    expect(webhookLabel(tt({ subscriptionStatus: "active", grantExpiresAt: days(-1) }), NOW)).toMatchObject({ warn: true, text: expect.stringMatching(/sign-in ended.*Reconnect/) });
+  });
+
+  it("caps replies at 1,200 characters, deletes only the account's own comments, and has no DMs", () => {
+    expect(textLimit("tiktok", "reply")).toBe(1200);
+    expect(canDeleteMessage("tiktok", "outbound")).toBe(true);
+    expect(canDeleteMessage("tiktok", "inbound")).toBe(false);
+    expect(deletesOwnOnly("tiktok")).toBe(true);
+    expect(deletesOwnOnly("facebook")).toBe(false);
+    expect(threadActions(["reply", "comment", "hide", "delete", "like"], "comment")).toEqual(["reply", "comment", "hide", "delete", "like"]);
   });
 });

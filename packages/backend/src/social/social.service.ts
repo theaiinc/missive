@@ -38,6 +38,9 @@ import { quotaToday, type QuotaState } from "./youtube-quota";
 import { checkLiText, LinkedInAdapter, type LinkedInCredentials } from "./linkedin.adapter";
 import { exchangeLinkedInCode, grantedScopes, LinkedInApi, linkedinAuthUrl, linkedinOAuthConfig, linkedinWebhookConfig, type LinkedInTokens } from "./linkedin-api";
 import { normalizeLiComment, normalizeLiNotification, notificationComment, type LiNotification } from "./linkedin-normalize";
+import { checkTtText, TikTokAdapter, type TikTokCredentials } from "./tiktok.adapter";
+import { exchangeTikTokCode, revokeTikTokToken, TikTokApi, tiktokAuthUrl, tiktokGrantedScopes, tiktokOAuthConfig, type TikTokTokens } from "./tiktok-api";
+import { normalizeTtComment, normalizeTtWebhook, videoUrl, type TtWebhookContent } from "./tiktok-normalize";
 
 /** How far back a newly connected account is read. */
 export const BACKFILL_DAYS = 14;
@@ -92,7 +95,7 @@ type PendingConnect = {
   userId: string;
   teamId: string;
   until: number;
-  platform: "meta" | "youtube" | "linkedin";
+  platform: "meta" | "youtube" | "linkedin" | "tiktok";
   pages?: ManagedPage[];
   /** YouTube: the channels the Google account owns, and the tokens they'll share. */
   channels?: { id: string; name: string }[];
@@ -101,6 +104,10 @@ type PendingConnect = {
   orgs?: { id: string; name: string }[];
   personUrn?: string | null;
   linkedin?: LinkedInTokens;
+  /** TikTok: the one business account the sign-in authorized (id = open_id), its handle, and its tokens. */
+  tiktokAccounts?: { id: string; name: string }[];
+  tiktokUsername?: string | null;
+  tiktok?: TikTokTokens;
 };
 
 /**
@@ -132,6 +139,7 @@ export class SocialService {
     this.register(new InstagramAdapter());
     this.register(new YouTubeAdapter());
     this.register(new LinkedInAdapter());
+    this.register(new TikTokAdapter());
   }
 
   /** Adds (or, in tests, replaces) a platform. */
@@ -544,6 +552,114 @@ export class SocialService {
     );
   }
 
+  // ── Connecting a TikTok business account (TikTok API for Business, Accounts API) ──
+
+  /**
+   * Where to send a moderator so they can let Missive answer their TikTok
+   * business account's comments (comments only: TikTok's DM API, Business
+   * Messaging, is a gated beta and isn't built).
+   */
+  async tiktokAuthorize(teamId: string): Promise<{ url: string }> {
+    const config = tiktokOAuthConfig();
+    if (!config) throw new BadRequestException("TikTok isn't set up on this server (TIKTOK_APP_ID, TIKTOK_APP_SECRET)");
+    return this.teams.asMember(
+      teamId,
+      async ({ user }) => {
+        this.prunePending();
+        const state = randomBytes(18).toString("base64url");
+        this.pending.set(state, { userId: user.id, teamId, until: Date.now() + 15 * 60_000, platform: "tiktok" });
+        return { url: tiktokAuthUrl(config, state) };
+      },
+      { moderate: true },
+    );
+  }
+
+  /** How the TikTok sign-in reaches TikTok (tests replace it). */
+  fetchTikTok: typeof fetch = (input, init) => fetch(input, init);
+
+  /** TikTok's redirect after the consent page: trades the auth_code (10 minutes, single use) and names the account. */
+  async tiktokCallback(code: string | undefined, state: string | undefined, error?: string): Promise<string> {
+    const back = (q: string) => `/settings?${q}#social-accounts`;
+    const fail = (message: string) => {
+      if (state) this.pending.delete(state);
+      return back("social_error=" + encodeURIComponent(message));
+    };
+    const pending = state ? this.pending.get(state) : undefined;
+    if (!pending || pending.platform !== "tiktok" || pending.until < Date.now() || pending.userId !== requireUser().id) {
+      return back("social_error=" + encodeURIComponent("That TikTok sign-in expired. Start it again from Settings."));
+    }
+    if (!code) return fail(error ? "TikTok sign-in was cancelled." : "TikTok didn't send an authorization code.");
+    try {
+      const config = tiktokOAuthConfig();
+      if (!config) return fail("TikTok isn't set up on this server.");
+      const tokens = await exchangeTikTokCode(config, code, this.fetchTikTok);
+      // Replying needs comment.list.manage; reading (and the webhook) comment.list.
+      const scopes = tiktokGrantedScopes(tokens.scope);
+      if (scopes.length && !(scopes.includes("comment.list") && scopes.includes("comment.list.manage"))) {
+        return fail("Missive needs permission to read and manage your TikTok comments. Connect again and allow it.");
+      }
+      const profile = await new TikTokApi(async () => tokens.access_token, tokens.open_id, this.fetchTikTok).profile();
+      const name = profile.username ? `@${profile.username}` : (profile.displayName ?? "TikTok account");
+      pending.tiktokAccounts = [{ id: tokens.open_id, name }];
+      pending.tiktokUsername = profile.username ?? null;
+      pending.tiktok = tokens;
+      pending.until = Date.now() + 15 * 60_000;
+      return back(`tiktok_pick=${encodeURIComponent(state!)}`);
+    } catch (e) {
+      return fail(`TikTok didn't connect: ${safeError(e)}`);
+    }
+  }
+
+  private tiktokPending(state: string): PendingConnect & { tiktokAccounts: { id: string; name: string }[]; tiktok: TikTokTokens } {
+    const p = this.pending.get(state);
+    if (!p || p.platform !== "tiktok" || !p.tiktokAccounts || !p.tiktok || p.until < Date.now() || p.userId !== requireUser().id) throw new NotFoundException("That TikTok sign-in expired");
+    return p as PendingConnect & { tiktokAccounts: { id: string; name: string }[]; tiktok: TikTokTokens };
+  }
+
+  /** The account a finished TikTok sign-in can connect (name only; tokens never leave the server). */
+  pendingTikTokAccounts(state: string): { teamId: string; accounts: { id: string; name: string }[] } {
+    const p = this.tiktokPending(state);
+    return { teamId: p.teamId, accounts: p.tiktokAccounts };
+  }
+
+  /** Connects the TikTok account: stores its tokens, then the backfill subscribes the webhook and reads 14 days. */
+  async connectTikTokAccounts(state: string, ids: string[]): Promise<SocialAccountRow[]> {
+    const p = this.tiktokPending(state);
+    const chosen = p.tiktokAccounts.filter((a) => ids.includes(a.id));
+    if (!chosen.length) throw new BadRequestException("Pick the account");
+    this.pending.delete(state);
+    return this.teams.asMember(
+      p.teamId,
+      async () => {
+        const team = requireTeamId();
+        const now = Date.now();
+        const connected: SocialAccountRow[] = [];
+        for (const a of chosen) {
+          const credentials: TikTokCredentials = {
+            businessId: a.id,
+            accessToken: p.tiktok.access_token,
+            expiresAt: now + (p.tiktok.expires_in ?? 86_400) * 1000,
+            ...(p.tiktok.refresh_token ? { refreshToken: p.tiktok.refresh_token } : {}),
+            ...(p.tiktok.refresh_token_expires_in ? { refreshTokenExpiresAt: now + p.tiktok.refresh_token_expires_in * 1000 } : {}),
+            scope: p.tiktok.scope,
+          };
+          const connector = await this.connectors.save("tiktok", { provider: "tiktok", label: a.name, email: a.id, tokens: credentials, connectedAt: new Date().toISOString() });
+          const account = await this.store.upsertAccount({ platform: "tiktok", externalId: a.id, displayName: a.name, connectorId: connector.id, subscribedAt: null, webhookExpiresAt: null });
+          // The handle builds video links; a reconnect re-checks the webhook subscription.
+          await this.store.mergeState(account.id, { username: p.tiktokUsername ?? null, subscriptionStatus: null, subscriptionCheckedAt: null, subscriptionError: null });
+          const fresh = (await this.store.account(account.id)) ?? account;
+          await this.outbox.retryBlockedAuth(account.id);
+          this.events.emit("social.account_connected", { teamId: team, platform: "tiktok" });
+          void runAsTeam(team, null, () => this.reconcile(fresh, true)).catch((e) => this.log.warn(`Backfill for social account ${account.id} failed: ${safeError(e)}`));
+          connected.push(account);
+        }
+        this.wake(team);
+        return connected;
+      },
+      { moderate: true },
+    );
+  }
+
   async disconnect(teamId: string, accountId: string): Promise<void> {
     await this.teams.asMember(
       teamId,
@@ -579,6 +695,12 @@ export class SocialService {
               .unsubscribe(cfg.appId, creds.personUrn, account.externalId)
               .catch((e) => this.log.warn(`Removing a LinkedIn webhook subscription failed: ${safeError(e)}`));
           }
+        }
+        if (account.platform === "tiktok") {
+          // Revoke the grant (best effort). The app's comment webhook is app-wide and stays.
+          const config = tiktokOAuthConfig();
+          const token = ((await this.context(account).catch(() => null))?.credentials as Partial<TikTokCredentials> | undefined)?.accessToken;
+          if (config && token) await revokeTikTokToken(config, token, this.fetchTikTok).catch((e) => this.log.warn(`Revoking a TikTok grant failed: ${safeError(e)}`));
         }
         await this.store.removeAccount(account.id);
         const others = (await this.store.accounts()).some((a) => a.connectorId === account.connectorId);
@@ -661,6 +783,39 @@ export class SocialService {
     return change ? this.apply(account, change) : false;
   }
 
+  /**
+   * One routed TikTok comment.update (inside runAsTeam for the account's team).
+   * A new comment is read through the API when it can be (its author's name,
+   * and whether the account wrote it); otherwise the event's own copy is
+   * filed, counted as ours when the outbox sent that comment id. A delete or
+   * a visibility change is applied as is. A TikTok outage fails the
+   * hand-over, so the edge Worker keeps the event and retries it.
+   */
+  async ingestTikTok(account: SocialAccountRow, c: TtWebhookContent): Promise<boolean> {
+    let change = normalizeTtWebhook(account.externalId, c);
+    if (!change) return false;
+    if (change.type === "upsert") {
+      if (account.status === "active") {
+        try {
+          const ctx = await this.context(account);
+          const api = (this.adapter("tiktok") as TikTokAdapter).api(ctx);
+          const parent = change.item.parentId;
+          const page = parent ? await api.replies(c.video_id, parent) : await api.comments(c.video_id, { commentIds: [c.comment_id] });
+          const found = page.comments.find((x) => x.comment_id === c.comment_id);
+          const item = found && normalizeTtComment(account.externalId, { ...found, video_id: found.video_id ?? c.video_id, parent_comment_id: found.parent_comment_id ?? parent });
+          if (item) change = { type: "upsert", item };
+        } catch (e) {
+          const outcome = outcomeOf(e);
+          if (outcome.kind === "transient") throw e;
+          if (outcome.kind === "auth") await this.needsReauth(account, outcome.message);
+          this.log.warn(`Couldn't read a TikTok comment for social account ${account.id}: ${outcome.kind} ${outcome.code ?? ""}`);
+        }
+      }
+      if (change.type === "upsert" && !change.item.fromAccount && (await this.outbox.byPlatformId(change.item.messageId))) change.item.fromAccount = true;
+    }
+    return this.apply(account, change);
+  }
+
   /** Applies one change to the team inbox. Returns whether something was filed or updated. */
   async apply(account: SocialAccountRow, change: SocialChange, opts: { notify?: boolean } = {}): Promise<boolean> {
     if (change.type === "remove") return (await this.store.markRemoved(change.platform, change.messageId)) !== null;
@@ -725,10 +880,16 @@ export class SocialService {
   private async fillPost(account: SocialAccountRow, item: SocialItem) {
     const key = `${account.id}:${item.postId}`;
     let post = this.posts.get(key);
-    if (!post && (account.platform === "facebook" || account.platform === "instagram" || account.platform === "linkedin")) {
+    if (!post && (account.platform === "facebook" || account.platform === "instagram" || account.platform === "linkedin" || account.platform === "tiktok")) {
       try {
         const ctx = await this.context(account);
-        if (account.platform === "linkedin") {
+        if (account.platform === "tiktok") {
+          // A webhook names the video only by id: the newest videos are read once (link and caption).
+          const username = typeof account.state?.username === "string" ? account.state.username : null;
+          const { videos } = await (this.adapter("tiktok") as TikTokAdapter).api(ctx).videos(20);
+          for (const v of videos) this.posts.set(`${account.id}:${v.item_id}`, { url: videoUrl(v.item_id, v, username), excerpt: excerpt(v.caption ?? v.video_description) });
+          post = this.posts.get(key) ?? { url: videoUrl(item.postId!, undefined, username) };
+        } else if (account.platform === "linkedin") {
           // A webhook names the post only by URN: its text is read once (the link is built from the URN).
           const p = await (this.adapter("linkedin") as LinkedInAdapter).api(ctx).post(item.postId!);
           post = { url: item.postUrl, excerpt: excerpt(p?.commentary) };
@@ -844,6 +1005,7 @@ export class SocialService {
       if (!body) throw new BadRequestException("Nothing to send");
       if (!/^[\w.:-]{1,120}$/.test(postId ?? "")) throw new BadRequestException("Bad post id");
       if (account.platform === "linkedin") checkLiText(body);
+      if (account.platform === "tiktok") checkTtText(body);
       const payload: OutboxPayload = { targetId: postId, text: body.slice(0, MAX_TEXT) };
       const row = await this.outbox.enqueue({ accountId, threadId: null, kind: "comment", payload, key: idempotencyKey(teamId, "comment", payload, clientKey), createdBy: user.id });
       return (await this.attempt(row.id)) ?? row;
@@ -897,6 +1059,12 @@ export class SocialService {
           checkLiText(text);
           return { targetId: threadKey, text };
         }
+        if (account.platform === "tiktok") {
+          // Text only (the reply endpoint also takes an uploaded image; not offered): under the top-level comment.
+          if (!text || imageUrl) throw new BadRequestException("TikTok replies are text only");
+          checkTtText(text);
+          return { targetId: threadKey, text };
+        }
         return { targetId: threadKey, text, imageUrl };
       case "dm": {
         if (thread.kind !== "dm") throw new BadRequestException("That isn't a conversation");
@@ -933,6 +1101,8 @@ export class SocialService {
         const own = account.platform === "youtube" && req.kind === "delete" ? message.direction === "outbound" : undefined;
         // LinkedIn deletes only the organization's own comments (the API deletes as the actor).
         if (account.platform === "linkedin" && req.kind === "delete" && message.direction !== "outbound") throw new SocialRuleError("LinkedIn only lets the Page delete its own comments.");
+        // TikTok deletes only the account's own comments; anyone else's can be hidden.
+        if (account.platform === "tiktok" && req.kind === "delete" && message.direction !== "outbound") throw new SocialRuleError("TikTok only lets the account delete its own comments. Hide this one instead.");
         return { targetId: target, hidden: req.kind === "hide" ? req.hidden !== false : undefined, ...(own !== undefined ? { own } : {}) };
       }
       default:
@@ -1208,6 +1378,10 @@ function publicState(account: SocialAccountRow, now = Date.now()): Record<string
   }
   if (account.platform === "linkedin") {
     // The webhook subscription's health (its expiry is webhookExpiresAt) and when the yearly re-sign-in is due.
+    for (const k of ["subscriptionStatus", "subscriptionCheckedAt", "subscriptionError", "grantExpiresAt"]) if (k in state) out[k] = state[k] ?? null;
+  }
+  if (account.platform === "tiktok") {
+    // The app's comment webhook (set up or not, failing) and when TikTok's yearly re-sign-in is due.
     for (const k of ["subscriptionStatus", "subscriptionCheckedAt", "subscriptionError", "grantExpiresAt"]) if (k in state) out[k] = state[k] ?? null;
   }
   return out;

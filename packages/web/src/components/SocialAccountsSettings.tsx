@@ -17,6 +17,7 @@ const PICKERS = {
   meta: { path: "meta", list: "pages", ids: "pageIds", noun: ["Page", "Pages"], provider: "Facebook", after: "Recent comments are coming in." },
   youtube: { path: "youtube", list: "channels", ids: "channelIds", noun: ["channel", "channels"], provider: "Google", after: "Comments from the last 14 days come in over the next few minutes." },
   linkedin: { path: "linkedin", list: "organizations", ids: "organizationIds", noun: ["Page", "Pages"], provider: "LinkedIn", after: "Comments from the last 14 days come in over the next few minutes." },
+  tiktok: { path: "tiktok", list: "accounts", ids: "accountIds", noun: ["account", "accounts"], provider: "TikTok", after: "Comments from the last 14 days come in over the next few minutes." },
 } as const;
 
 /** After Facebook's or Google's sign-in: pick which of the shared Pages or channels join the team inbox. */
@@ -84,8 +85,8 @@ function TeamAccounts({ teamId, canModerate }: { teamId: string; canModerate: bo
     queryKey: ["social-accounts", teamId],
     queryFn: () => apiJson(`/api/v1/social/teams/${encodeURIComponent(teamId)}/accounts`),
   });
-  const [connecting, setConnecting] = useState<"meta" | "youtube" | "linkedin" | null>(null);
-  const connect = (kind: "meta" | "youtube" | "linkedin", provider: string) => {
+  const [connecting, setConnecting] = useState<keyof typeof PICKERS | null>(null);
+  const connect = (kind: keyof typeof PICKERS, provider: string) => {
     setConnecting(kind);
     void post(`/api/v1/social/teams/${encodeURIComponent(teamId)}/${kind}/authorize`, {})
       .then(({ url }: { url: string }) => window.location.assign(url))
@@ -118,7 +119,11 @@ function TeamAccounts({ teamId, canModerate }: { teamId: string; canModerate: bo
                   {webhook && (
                     <span
                       className={cn("mt-1 block text-xs", webhook.warn ? "text-destructive" : "text-muted-foreground")}
-                      title="LinkedIn sends the Page's comments to Missive while this subscription lasts. Missive renews it before it ends; it can't outlast the admin's sign-in, which LinkedIn ends after a year."
+                      title={
+                        a.platform === "tiktok"
+                          ? "TikTok sends new comments on the account's videos to Missive through the app's comment webhook; Missive also checks every 15 minutes in case one is missed. TikTok ends the sign-in after a year."
+                          : "LinkedIn sends the Page's comments to Missive while this subscription lasts. Missive renews it before it ends; it can't outlast the admin's sign-in, which LinkedIn ends after a year."
+                      }
                     >
                       {webhook.text}
                     </span>
@@ -167,11 +172,15 @@ function TeamAccounts({ teamId, canModerate }: { teamId: string; canModerate: bo
             {connecting === "linkedin" ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : <Plus className="mr-1 h-3.5 w-3.5" />}
             Connect a LinkedIn Page
           </Button>
+          <Button variant="outline" size="sm" disabled={!!connecting} onClick={() => connect("tiktok", "TikTok")}>
+            {connecting === "tiktok" ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : <Plus className="mr-1 h-3.5 w-3.5" />}
+            Connect a TikTok account
+          </Button>
         </div>
       )}
       {canModerate && (
         <p className="text-xs text-muted-foreground">
-          A Page joins for its comments and its Messenger messages, if you allow messaging when Facebook asks. If Instagram is enabled on this server, the Instagram professional account linked to the Page joins too, for its comments and DMs. A YouTube channel joins for its videos' comments, checked every 5 minutes within YouTube's daily quota. A LinkedIn Page joins for its posts' comments; connect it as one of the Page's admins (LinkedIn asks again after a year).
+          A Page joins for its comments and its Messenger messages, if you allow messaging when Facebook asks. If Instagram is enabled on this server, the Instagram professional account linked to the Page joins too, for its comments and DMs. A YouTube channel joins for its videos' comments, checked every 5 minutes within YouTube's daily quota. A LinkedIn Page joins for its posts' comments; connect it as one of the Page's admins (LinkedIn asks again after a year). A TikTok business account joins for its videos' comments only: TikTok's messaging API is a gated beta, so TikTok DMs stay in the TikTok app (TikTok asks again after a year).
         </p>
       )}
       {!canModerate && <p className="text-xs text-muted-foreground">Only the group's owner and moderators connect accounts.</p>}
@@ -189,6 +198,7 @@ export function SocialAccountsSettings() {
   const pick = params.get("social_pick");
   const youtubePick = params.get("youtube_pick");
   const linkedinPick = params.get("linkedin_pick");
+  const tiktokPick = params.get("tiktok_pick");
   const error = params.get("social_error");
 
   useEffect(() => {
@@ -204,6 +214,7 @@ export function SocialAccountsSettings() {
     next.delete("social_pick");
     next.delete("youtube_pick");
     next.delete("linkedin_pick");
+    next.delete("tiktok_pick");
     setParams(next, { replace: true });
     void queryClient.invalidateQueries({ queryKey: ["social-accounts"] });
   };
@@ -219,6 +230,7 @@ export function SocialAccountsSettings() {
       {pick && <PagePicker state={pick} onDone={clearPick} />}
       {youtubePick && <PagePicker state={youtubePick} kind="youtube" onDone={clearPick} />}
       {linkedinPick && <PagePicker state={linkedinPick} kind="linkedin" onDone={clearPick} />}
+      {tiktokPick && <PagePicker state={tiktokPick} kind="tiktok" onDone={clearPick} />}
       {data?.teams.map((t) => (
         <div key={t.id} className="space-y-2">
           <p className="text-sm font-medium">

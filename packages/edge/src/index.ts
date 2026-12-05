@@ -4,7 +4,7 @@ import { DataCipher } from "../../core/src/crypto";
 import { AI_MODEL, WRITING_MODEL, aiUsage, chatCompletions, type AiEnv } from "./ai";
 import { imageProxy } from "./image-proxy";
 import { STUCK_AFTER_MS, rolloutStep, type RolloutState } from "./rollout";
-import { linkedinChallenge, linkedinWebhook, metaHandshake, metaWebhook, retryPendingSocial, type ForwardEvent } from "./social";
+import { linkedinChallenge, linkedinWebhook, metaHandshake, metaWebhook, retryPendingSocial, tiktokWebhook, type ForwardEvent } from "./social";
 
 export { AiBudget } from "./ai";
 
@@ -129,6 +129,23 @@ export interface Env extends AiEnv {
   LINKEDIN_WEBHOOK_URL?: string;
   LINKEDIN_API_VERSION?: string;
   LINKEDIN_SCOPES?: string;
+  /**
+   * Optional: the social inbox's TikTok business accounts (backend social/tiktok-api.ts),
+   * comments only. The TikTok API for Business developer app with Accounts API access
+   * (TikTok Accounts > Business Comment): TIKTOK_APP_ID (a var) and TIKTOK_APP_SECRET (a
+   * secret; also checks TikTok-Signature on /hooks/social/tiktok, which answers 503 until
+   * it's set). Its TikTok account holder redirect URL is
+   * <APP_URL>/api/v1/social/tiktok/callback/ (TikTok wants the trailing slash).
+   * TIKTOK_WEBHOOK_URL (a var, usually <APP_URL>/hooks/social/tiktok) turns on the app's
+   * comment webhook subscription; without it comments are polled only.
+   */
+  TIKTOK_APP_ID?: string;
+  TIKTOK_APP_SECRET?: string;
+  TIKTOK_WEBHOOK_URL?: string;
+  /** Optional overrides: the redirect URL, the authorization URL, the scopes. */
+  TIKTOK_REDIRECT_URI?: string;
+  TIKTOK_AUTH_URL?: string;
+  TIKTOK_SCOPES?: string;
   /** Optional: Argus call tracking for the social platforms (backend social/argus.ts). Off unless all three are set. */
   ARGUS_URL?: string;
   ARGUS_CLIENT_ID?: string;
@@ -256,6 +273,12 @@ export class MissiveApi extends Container<Env> {
       LINKEDIN_WEBHOOK_URL: env.LINKEDIN_WEBHOOK_URL ?? "",
       LINKEDIN_API_VERSION: env.LINKEDIN_API_VERSION ?? "",
       LINKEDIN_SCOPES: env.LINKEDIN_SCOPES ?? "",
+      TIKTOK_APP_ID: env.TIKTOK_APP_ID ?? "",
+      TIKTOK_APP_SECRET: env.TIKTOK_APP_SECRET ?? "",
+      TIKTOK_WEBHOOK_URL: env.TIKTOK_WEBHOOK_URL ?? "",
+      TIKTOK_REDIRECT_URI: env.TIKTOK_REDIRECT_URI ?? "",
+      TIKTOK_AUTH_URL: env.TIKTOK_AUTH_URL ?? "",
+      TIKTOK_SCOPES: env.TIKTOK_SCOPES ?? "",
       ARGUS_URL: env.ARGUS_URL ?? "",
       ARGUS_CLIENT_ID: env.ARGUS_CLIENT_ID ?? "",
       ARGUS_CLIENT_SECRET: env.ARGUS_CLIENT_SECRET ?? "",
@@ -411,6 +434,10 @@ export default {
     if (url.pathname === "/hooks/social/linkedin") {
       if (request.method === "GET") return linkedinChallenge(url, env.LINKEDIN_CLIENT_SECRET);
       if (request.method === "POST") return linkedinWebhook(request, env, forwardSocial(env), (p) => ctx.waitUntil(p));
+      return json({ error: "Method not allowed" }, 405);
+    }
+    if (url.pathname === "/hooks/social/tiktok") {
+      if (request.method === "POST") return tiktokWebhook(request, env, forwardSocial(env), (p) => ctx.waitUntil(p));
       return json({ error: "Method not allowed" }, 405);
     }
     if (url.pathname.startsWith("/hooks/")) return json({ error: "Not found" }, 404);
