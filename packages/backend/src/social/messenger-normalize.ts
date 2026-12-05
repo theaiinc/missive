@@ -89,8 +89,16 @@ function attachmentsOf(list: NonNullable<MessagingEvent["message"]>["attachments
   return out;
 }
 
-/** One `messaging[]` event on Page `pageId`, as a SocialChange (null: not something the inbox files). */
-export function normalizeMessagingEvent(pageId: string, event: unknown): SocialChange | null {
+/** The DM platforms that share Messenger's event shape: Messenger itself, and Instagram (the Messenger Platform for Instagram). */
+export type DmPlatform = "messenger" | "instagram";
+
+/**
+ * One `messaging[]` event on Page `pageId`, as a SocialChange (null: not
+ * something the inbox files). With platform "instagram", `pageId` is the IG
+ * user id (the webhook entry's id) and the person ids are IGSIDs; the shape
+ * is otherwise the same (instagram-normalize.ts has the differences).
+ */
+export function normalizeMessagingEvent(pageId: string, event: unknown, platform: DmPlatform = "messenger"): SocialChange | null {
   if (!event || typeof event !== "object") return null;
   const e = event as MessagingEvent;
   const sender = idOf(e.sender?.id);
@@ -99,7 +107,7 @@ export function normalizeMessagingEvent(pageId: string, event: unknown): SocialC
 
   if (e.read && sender && sender !== pageId && PSID.test(sender)) {
     const watermark = typeof e.read.watermark === "number" ? e.read.watermark : e.timestamp;
-    return { type: "read", platform: "messenger", accountExternalId: pageId, threadKey: dmThreadKey(pageId, sender), at: iso(watermark) };
+    return { type: "read", platform, accountExternalId: pageId, threadKey: dmThreadKey(pageId, sender), at: iso(watermark) };
   }
 
   if (e.message) {
@@ -117,7 +125,7 @@ export function normalizeMessagingEvent(pageId: string, event: unknown): SocialC
     return {
       type: "upsert",
       item: {
-        platform: "messenger",
+        platform,
         kind: "dm",
         accountExternalId: pageId,
         threadKey: dmThreadKey(pageId, person),
@@ -142,7 +150,7 @@ export function normalizeMessagingEvent(pageId: string, event: unknown): SocialC
     return {
       type: "upsert",
       item: {
-        platform: "messenger",
+        platform,
         kind: "dm",
         accountExternalId: pageId,
         threadKey: dmThreadKey(pageId, sender),
@@ -164,7 +172,7 @@ export function normalizeMessagingEvent(pageId: string, event: unknown): SocialC
  * be the same `m_...` mids the webhook sends (UNVERIFIED live; if they
  * differed, reconciliation would file each message twice).
  */
-export function normalizeGraphMessage(pageId: string, psid: string, m: GraphMessage): SocialItem | null {
+export function normalizeGraphMessage(pageId: string, psid: string, m: GraphMessage, platform: DmPlatform = "messenger"): SocialItem | null {
   if (!m?.id || !MID.test(m.id) || !PSID.test(psid) || !m.from?.id) return null;
   const fromAccount = m.from.id === pageId;
   const attachments: SocialAttachment[] = [];
@@ -179,13 +187,13 @@ export function normalizeGraphMessage(pageId: string, psid: string, m: GraphMess
   const text = m.message ?? "";
   if (!text && !attachments.length) return null;
   return {
-    platform: "messenger",
+    platform,
     kind: "dm",
     accountExternalId: pageId,
     threadKey: dmThreadKey(pageId, psid),
     messageId: m.id,
     authorId: m.from.id,
-    authorName: fromAccount ? undefined : m.from.name,
+    authorName: fromAccount ? undefined : (m.from.name ?? (m.from.username ? `@${m.from.username}` : undefined)),
     fromAccount,
     text,
     at: iso(m.created_time),

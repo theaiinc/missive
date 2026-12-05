@@ -8,7 +8,20 @@ import { requireTeamId, requireUser, runAsTeam } from "../request-context";
 import { safeError } from "../log-safe";
 import { trackSocial } from "./argus";
 import { FacebookAdapter, type FacebookCredentials } from "./facebook.adapter";
-import { exchangeMetaCode, FEED_WEBHOOK_FIELDS, MESSENGER_WEBHOOK_FIELDS, MetaApi, metaAppConfig, metaLoginUrl, META_LOGIN_SCOPES, type ManagedPage } from "./meta-api";
+import {
+  exchangeMetaCode,
+  FEED_WEBHOOK_FIELDS,
+  INSTAGRAM_PAGE_FIELDS,
+  instagramEnabled,
+  MESSENGER_WEBHOOK_FIELDS,
+  MetaApi,
+  metaAppConfig,
+  metaLoginScopes,
+  metaLoginUrl,
+  type ManagedPage,
+} from "./meta-api";
+import { InstagramAdapter, checkIgText } from "./instagram.adapter";
+import { normalizeIgCommentChange, normalizeIgMessagingEvent } from "./instagram-normalize";
 import { excerpt, normalizeFeedChange } from "./meta-normalize";
 import { normalizeMessagingEvent, psidOf } from "./messenger-normalize";
 import { checkDmWindow, checkPrivateReply } from "./messenger-window";
@@ -97,6 +110,7 @@ export class SocialService {
   ) {
     this.register(new FacebookAdapter());
     this.register(new MessengerAdapter());
+    this.register(new InstagramAdapter());
   }
 
   /** Adds (or, in tests, replaces) a platform. */
@@ -135,7 +149,7 @@ export class SocialService {
   // ── Connecting a Facebook Page (Facebook Login) ──
 
   /** Where to send a moderator so they can let Missive act for their Pages. */
-  async metaAuthorize(teamId: string, scopes: string[] = META_LOGIN_SCOPES): Promise<{ url: string }> {
+  async metaAuthorize(teamId: string, scopes: string[] = metaLoginScopes()): Promise<{ url: string }> {
     const config = metaAppConfig();
     if (!config) throw new BadRequestException("The Meta app isn't set up on this server (META_APP_ID, META_APP_SECRET)");
     return this.teams.asMember(
@@ -239,6 +253,8 @@ export class SocialService {
     if (!messenger) await api.subscribeApp(page.id, feedFields);
     const accounts = [await this.store.upsertAccount({ platform: "facebook", externalId: page.id, displayName: page.name, connectorId: connector.id, subscribedAt: new Date() })];
     if (messenger) accounts.push(await this.store.upsertAccount({ platform: "messenger", externalId: page.id, displayName: page.name, connectorId: connector.id, subscribedAt: new Date() }));
+    const instagram = await this.connectLinkedInstagram(page, connector.id);
+    if (instagram) accounts.push(instagram);
     const team = requireTeamId();
     for (const account of accounts) {
       await this.outbox.retryBlockedAuth(account.id);
@@ -249,6 +265,55 @@ export class SocialService {
     return accounts;
   }
 
+  /**
+   * Inside runAsTeam, while connecting a Page: its linked Instagram
+   * professional account, if it has one and Instagram is on (META_INSTAGRAM),
+   * joins the inbox too, for its comments and DMs ("instagram", external id =
+   * IG user id). Created rather than offered: the person already picked the
+   * Page and granted the Instagram permissions in the same Facebook Login, the
+   * same way the Page's Messenger joins with it.
+   *
+   * It shares the Page's connector (the Page token is what the Instagram API
+   * with Facebook Login uses) and the Page's webhook subscription (`feed`,
+   * already subscribed above, installs the app on the Page; the `instagram`
+   * object's fields are set in the App Dashboard). A Page with no linked IG
+   * account, or a login that declined the Instagram permissions, just
+   * connects without it.
+   */
+  private async connectLinkedInstagram(page: ManagedPage, connectorId: string): Promise<SocialAccountRow | null> {
+    if (!instagramEnabled()) return null;
+    let ig;
+    try {
+      ig = await new MetaApi(page.accessToken, "instagram").linkedInstagram(page.id);
+    } catch (e) {
+      if (outcomeOf(e).kind === "auth" || outcomeOf(e).kind === "transient" || outcomeOf(e).kind === "rate_limit") throw e;
+      this.log.warn(`Page ${page.id}: couldn't read its Instagram account (${outcomeOf(e).code}); connecting without it`);
+      return null;
+    }
+    if (!ig) return null;
+    const account = await this.store.upsertAccount({
+      platform: "instagram",
+      externalId: ig.id,
+      displayName: ig.username ? `@${ig.username}` : (ig.name ?? page.name),
+      connectorId,
+      subscribedAt: new Date(),
+    });
+    // The Page it's linked to, for Settings (shown under its Page) and for disconnecting.
+    await this.store.mergeState(account.id, { pageId: page.id, username: ig.username ?? null });
+    return { ...account, state: { ...account.state, pageId: page.id, username: ig.username ?? null } };
+  }
+
+  /** The Page webhook fields a set of connected platforms needs (one subscription per Page). */
+  private pageFields(platforms: SocialPlatform[]): string[] {
+    const fields = new Set<string>();
+    for (const p of platforms) {
+      if (p === "facebook") FEED_WEBHOOK_FIELDS.forEach((f) => fields.add(f));
+      if (p === "messenger") MESSENGER_WEBHOOK_FIELDS.forEach((f) => fields.add(f));
+      if (p === "instagram") INSTAGRAM_PAGE_FIELDS.forEach((f) => fields.add(f));
+    }
+    return [...fields];
+  }
+
   async disconnect(teamId: string, accountId: string): Promise<void> {
     await this.teams.asMember(
       teamId,
@@ -257,14 +322,19 @@ export class SocialService {
         if (!account) throw new NotFoundException("No such account");
         if (account.platform === "facebook" || account.platform === "messenger" || account.platform === "instagram") {
           const ctx = await this.context(account).catch(() => null);
-          const token = (ctx?.credentials as FacebookCredentials | undefined)?.pageAccessToken;
-          // The Page's comments and Messenger share one subscription: keep the other half's fields if it stays.
-          const sibling = account.platform === "facebook" ? "messenger" : account.platform === "messenger" ? "facebook" : null;
-          const keeps = sibling ? await this.store.accountByExternal(sibling, account.externalId) : null;
-          if (token) {
+          const creds = ctx?.credentials as FacebookCredentials | undefined;
+          const token = creds?.pageAccessToken;
+          // The Page's comments, its Messenger and its linked Instagram share one Page subscription:
+          // keep the fields the accounts that stay still need, and only unsubscribe when none is left.
+          const pageId = account.platform === "instagram" ? creds?.pageId : account.externalId;
+          if (token && pageId) {
+            const staying = (await this.store.accounts()).filter(
+              (a) => a.id !== account.id && a.connectorId === account.connectorId && (a.platform === "facebook" || a.platform === "messenger" || a.platform === "instagram"),
+            );
+            const fields = this.pageFields(staying.map((a) => a.platform));
             const api = new MetaApi(token);
             // UNVERIFIED: a POST to subscribed_apps is taken to replace the Page's field list (not add to it).
-            const done = keeps ? api.subscribeApp(account.externalId, keeps.platform === "facebook" ? FEED_WEBHOOK_FIELDS : MESSENGER_WEBHOOK_FIELDS) : api.unsubscribeApp(account.externalId);
+            const done = fields.length ? api.subscribeApp(pageId, fields) : api.unsubscribeApp(pageId);
             await done.catch((e) => this.log.warn(`Updating a Page's webhook subscription failed: ${safeError(e)}`));
           }
         }
@@ -299,6 +369,16 @@ export class SocialService {
           if (c && (await this.apply(dms!, c))) filed++;
         }
       }
+    } else if (object === "instagram" && account.platform === "instagram") {
+      // One account for the IG user's comments (changes[]) and DMs (messaging[]).
+      for (const change of entry.changes ?? []) {
+        const c = normalizeIgCommentChange(entry.id, change, entry.time);
+        if (c && (await this.apply(account, c))) filed++;
+      }
+      for (const event of entry.messaging ?? []) {
+        const c = normalizeIgMessagingEvent(entry.id, event);
+        if (c && (await this.apply(account, c))) filed++;
+      }
     }
     return filed;
   }
@@ -313,7 +393,7 @@ export class SocialService {
     if (change.type === "read") return this.store.markPeerRead(change.platform, change.threadKey, change.at);
     const item = change.item;
     if (item.kind === "comment" && item.postId && (!item.postUrl || !item.postExcerpt)) await this.fillPost(account, item);
-    if (item.platform === "messenger" && !item.fromAccount && !item.authorName) await this.fillName(account, item);
+    if ((item.platform === "messenger" || item.platform === "instagram") && item.kind === "dm" && !item.fromAccount && !item.authorName) await this.fillName(account, item);
     // Our own send coming back (a feed event by the Page, a Messenger echo): who in the team sent it.
     // An echo from Meta Business Suite or another tool matches nothing and is filed with no sender.
     const sentBy = item.fromAccount ? await this.senderOf(item) : null;
@@ -351,9 +431,13 @@ export class SocialService {
     }
     let name: string | undefined;
     try {
-      name = await (this.adapter("messenger") as MessengerAdapter).api(await this.context(account)).profileName(item.authorId);
+      const ctx = await this.context(account);
+      name =
+        account.platform === "instagram"
+          ? await (this.adapter("instagram") as InstagramAdapter).api(ctx).igProfileName(item.authorId)
+          : await (this.adapter("messenger") as MessengerAdapter).api(ctx).profileName(item.authorId);
     } catch (e) {
-      this.log.warn(`Couldn't read a Messenger profile for social account ${account.id}: ${safeError(e)}`);
+      this.log.warn(`Couldn't read a ${PLATFORM_NAMES[account.platform]} profile for social account ${account.id}: ${safeError(e)}`);
     }
     if (this.names.size > 2000) this.names.clear();
     this.names.set(key, name ?? null);
@@ -363,11 +447,17 @@ export class SocialService {
   private async fillPost(account: SocialAccountRow, item: SocialItem) {
     const key = `${account.id}:${item.postId}`;
     let post = this.posts.get(key);
-    if (!post && account.platform === "facebook") {
+    if (!post && (account.platform === "facebook" || account.platform === "instagram")) {
       try {
         const ctx = await this.context(account);
-        const p = await (this.adapter("facebook") as FacebookAdapter).api(ctx).post(item.postId!);
-        post = { url: p.permalink_url, excerpt: excerpt(p.message) };
+        if (account.platform === "instagram") {
+          // The comments webhook names only the media id: its link and caption are read once.
+          const m = await (this.adapter("instagram") as InstagramAdapter).api(ctx).igMediaInfo(item.postId!);
+          post = { url: m.permalink, excerpt: excerpt(m.caption) };
+        } else {
+          const p = await (this.adapter("facebook") as FacebookAdapter).api(ctx).post(item.postId!);
+          post = { url: p.permalink_url, excerpt: excerpt(p.message) };
+        }
         if (this.posts.size > 2000) this.posts.clear();
         this.posts.set(key, post);
       } catch (e) {
@@ -452,7 +542,7 @@ export class SocialService {
       if (!thread) throw new NotFoundException("No such thread");
       const account = await this.store.account(thread.accountId);
       if (!account) throw new NotFoundException("The thread's account isn't connected any more");
-      if (!(await this.actionsFor(account)).includes(req.kind)) throw new BadRequestException(`${PLATFORM_NAMES[account.platform]} can't do that`);
+      if (!(await this.actionsFor(account, thread.kind)).includes(req.kind)) throw new BadRequestException(`${PLATFORM_NAMES[account.platform]} can't do that`);
       this.checkRole(req.kind, role);
       const payload = await this.payloadFor(thread, account, req);
       // A private reply's key is the comment itself: one per comment, whoever sends it and however often.
@@ -482,8 +572,11 @@ export class SocialService {
    * less a Facebook private reply when the Page isn't connected for Messenger
    * (it is a Messenger message, and needs pages_messaging).
    */
-  async actionsFor(account: SocialAccountRow): Promise<SocialActionKind[]> {
-    const actions = [...(this.adapters.get(account.platform)?.actions ?? [])];
+  async actionsFor(account: SocialAccountRow, threadKind?: "comment" | "dm"): Promise<SocialActionKind[]> {
+    let actions = [...(this.adapters.get(account.platform)?.actions ?? [])];
+    // An account with both kinds of thread (Instagram): a DM thread only sends DMs; a comment thread does the rest.
+    if (threadKind === "dm") actions = actions.filter((a) => a === "dm");
+    else if (threadKind === "comment") actions = actions.filter((a) => a !== "dm");
     if (account.platform === "facebook" && actions.includes("private_reply")) {
       const messenger = await this.store.accountByExternal("messenger", account.externalId);
       if (!messenger || messenger.status === "disabled") return actions.filter((a) => a !== "private_reply");
@@ -503,18 +596,26 @@ export class SocialService {
     switch (req.kind) {
       case "reply":
         if (!text && !imageUrl) throw new BadRequestException("Nothing to send");
+        if (account.platform === "instagram") {
+          // Instagram comment replies are text only.
+          if (!text) throw new BadRequestException("Instagram comment replies are text only");
+          checkIgText("reply", text);
+          return { targetId: threadKey, text };
+        }
         return { targetId: threadKey, text, imageUrl };
       case "dm": {
         if (thread.kind !== "dm") throw new BadRequestException("That isn't a conversation");
         if (!text && !imageUrl) throw new BadRequestException("Nothing to send");
         // The window, enforced here (not just in the composer): refused now rather than queued to bounce.
         const tag = checkDmWindow(thread.lastInboundAt, req.tag);
+        if (account.platform === "instagram") checkIgText("dm", text);
         return { targetId: threadKey, recipientId: psidOf(threadKey) ?? thread.authorExternalId ?? undefined, text, imageUrl, tag };
       }
       case "private_reply": {
         if (thread.kind !== "comment") throw new BadRequestException("Private replies are for comments");
         // Text only: Meta's private reply takes one text message.
         if (!text) throw new BadRequestException("Nothing to send");
+        if (account.platform === "instagram") checkIgText("private_reply", text);
         const target = req.messageId ?? threadKey;
         const comment = (await this.storage.getThreadMissives(thread.id)).find((m) => m.providerMessageId === target);
         if (!comment) throw new NotFoundException("No such comment in this thread");
@@ -686,7 +787,7 @@ export class SocialService {
       return {
         thread,
         account: account && { id: account.id, platform: account.platform, name: account.displayName, status: account.status, externalId: account.externalId },
-        actions: account ? await this.actionsFor(account) : [],
+        actions: account ? await this.actionsFor(account, thread.kind) : [],
         role,
         messages: messages.map(
           (m): SocialMessage => ({ ...m, sentBy: sentBy.get(m.id) ?? null, hidden: thread.hiddenIds.includes(m.providerMessageId), liked: thread.likedIds.includes(m.providerMessageId) }),
@@ -796,7 +897,8 @@ export class SocialService {
 /** Account state the web app may see (quota counters, not subscription secrets). */
 function publicState(state: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  for (const k of ["quotaDay", "quotaUsed", "quotaLimit"]) if (k in state) out[k] = state[k];
+  // pageId/username: an Instagram account's linked Page (Settings shows it under that Page) and handle.
+  for (const k of ["quotaDay", "quotaUsed", "quotaLimit", "pageId", "username"]) if (k in state) out[k] = state[k];
   return out;
 }
 

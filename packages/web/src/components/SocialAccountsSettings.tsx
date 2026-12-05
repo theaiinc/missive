@@ -6,7 +6,8 @@ import { AlertTriangle, Loader2, Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { apiJson } from "@/lib/api";
-import { when, type SocialAccount } from "@/lib/social";
+import { cn } from "@/lib/utils";
+import { groupAccounts, when, type SocialAccount } from "@/lib/social";
 import { PlatformBadge, useTeams } from "@/pages/Social";
 
 const post = (url: string, body: unknown) => apiJson<any>(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -77,10 +78,13 @@ function TeamAccounts({ teamId, canModerate }: { teamId: string; canModerate: bo
     <div className="space-y-2">
       {accounts?.length ? (
         <ul className="divide-y divide-border rounded-md border border-border">
-          {accounts.map((a) => (
-            <li key={a.id} className="flex items-center gap-2 px-3 py-2 text-sm">
+          {groupAccounts(accounts).map(({ account: a, under }) => (
+            <li key={a.id} className={cn("flex items-center gap-2 px-3 py-2 text-sm", under && "pl-8")}>
               <PlatformBadge platform={a.platform} />
-              <span className="min-w-0 flex-1 truncate">{a.name}</span>
+              <span className="min-w-0 flex-1 truncate">
+                {a.name}
+                {under && <span className="text-xs text-muted-foreground"> · linked to {under.name}</span>}
+              </span>
               {a.status === "needs_reauth" ? (
                 <span className="flex items-center gap-1 text-xs text-destructive" title={a.lastError ?? undefined}>
                   <AlertTriangle className="h-3.5 w-3.5" /> Reconnect
@@ -128,7 +132,7 @@ function TeamAccounts({ teamId, canModerate }: { teamId: string; canModerate: bo
           Connect a Facebook Page
         </Button>
       )}
-      {canModerate && <p className="text-xs text-muted-foreground">A Page joins for its comments and its Messenger messages, if you allow messaging when Facebook asks.</p>}
+      {canModerate && <p className="text-xs text-muted-foreground">A Page joins for its comments and its Messenger messages, if you allow messaging when Facebook asks. If Instagram is enabled on this server, the Instagram professional account linked to the Page joins too, for its comments and DMs.</p>}
       {!canModerate && <p className="text-xs text-muted-foreground">Only the group's owner and moderators connect accounts.</p>}
     </div>
   );

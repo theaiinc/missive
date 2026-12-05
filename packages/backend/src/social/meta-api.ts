@@ -17,8 +17,30 @@ const GRAPH = "https://graph.facebook.com";
 export const PAGE_COMMENT_SCOPES = ["pages_show_list", "pages_read_engagement", "pages_manage_engagement", "pages_manage_metadata", "pages_read_user_content"];
 /** Messenger (Phase 2): the Page's DMs and private replies to comments. Depends on pages_manage_metadata and pages_show_list. */
 export const MESSENGER_SCOPES = ["pages_messaging"];
-/** What one Facebook Login asks for: a Page joins the inbox for comments and Messenger at once. */
+/**
+ * Instagram (Phase 3): the professional account linked to a Page, through the
+ * Instagram API with Facebook Login (not the newer "Instagram API with
+ * Instagram Login"). Same Meta app, same Facebook Login, same Page token: the
+ * plan keeps one login and one token per Page, and Facebook Login is the only
+ * flavour that reaches an IG account through its Page (and the Page's Send
+ * API for IG DMs). Every call goes to graph.facebook.com with the Page token.
+ * Dependencies: pages_show_list, pages_read_engagement, pages_manage_metadata
+ * (already in PAGE_COMMENT_SCOPES), and pages_messaging for private replies.
+ */
+export const INSTAGRAM_SCOPES = ["instagram_basic", "instagram_manage_comments", "instagram_manage_messages"];
+/** What one Facebook Login asks for without Instagram: a Page joins the inbox for comments and Messenger at once. */
 export const META_LOGIN_SCOPES = [...PAGE_COMMENT_SCOPES, ...MESSENGER_SCOPES];
+
+/**
+ * Whether Facebook Login also asks for Instagram (META_INSTAGRAM=1). Off by
+ * default on purpose: until the Meta app has the Instagram use case and its
+ * permissions, Facebook's dialog refuses the whole login over the unknown
+ * scopes ("Invalid Scopes"), which would break connecting Pages at all.
+ */
+export const instagramEnabled = () => /^(1|true|on|yes)$/i.test(process.env.META_INSTAGRAM?.trim() ?? "");
+
+/** The scopes one Facebook Login asks for now: Pages and Messenger, plus Instagram when it's on. */
+export const metaLoginScopes = () => (instagramEnabled() ? [...META_LOGIN_SCOPES, ...INSTAGRAM_SCOPES] : META_LOGIN_SCOPES);
 
 /** Page webhook fields for comments. */
 export const FEED_WEBHOOK_FIELDS = ["feed"];
@@ -27,6 +49,23 @@ export const FEED_WEBHOOK_FIELDS = ["feed"];
  * one event per message sent, and the inbox shows reads, not deliveries.
  */
 export const MESSENGER_WEBHOOK_FIELDS = ["messages", "messaging_postbacks", "message_echoes", "message_reads"];
+/**
+ * The `instagram` object's webhook fields. These are set once in the App
+ * Dashboard (Webhooks → Instagram), not per account: there is no API to
+ * subscribe an IG account's fields under Facebook Login. Echoes come inside
+ * `messages` (is_echo), there is no message_echoes field for Instagram.
+ * `mentions` (@mentions in others' posts) is left for later: the plan covers
+ * comments on our own media and DMs.
+ */
+export const INSTAGRAM_WEBHOOK_FIELDS = ["comments", "messages"];
+/**
+ * What the linked Page itself must be subscribed with for its IG account's
+ * webhooks to flow: Meta's IG webhooks setup (Facebook Login) says to also
+ * subscribe the Page (POST /{page-id}/subscribed_apps); its example uses
+ * `feed`, which only serves to install the app on the Page. (UNVERIFIED live:
+ * whether any Page field will do, or whether `feed` is required.)
+ */
+export const INSTAGRAM_PAGE_FIELDS = ["feed"];
 
 /** How a failed Graph call should be handled (see classifyMetaError). */
 export type MetaErrorKind =
@@ -104,12 +143,30 @@ export type GraphMessage = {
   id: string;
   created_time?: string;
   message?: string;
-  from?: { id: string; name?: string };
-  to?: { data?: { id: string; name?: string }[] };
+  /** Instagram conversations name people by `username` (Messenger by `name`). */
+  from?: { id: string; name?: string; username?: string };
+  to?: { data?: { id: string; name?: string; username?: string }[] };
   // The attachments edge's shape (image_data.url, file_url, video_data.url) is from memory, UNVERIFIED in the Phase 0 research.
   attachments?: { data?: { mime_type?: string; name?: string; file_url?: string; image_data?: { url?: string }; video_data?: { url?: string } }[] };
 };
-export type GraphConversation = { id: string; updated_time?: string; participants?: { data?: { id: string; name?: string }[] }; messages?: { data?: GraphMessage[] } };
+export type GraphConversation = { id: string; updated_time?: string; participants?: { data?: { id: string; name?: string; username?: string }[] }; messages?: { data?: GraphMessage[] } };
+
+/** An Instagram media item (IG Media fields; the /media edge's field list is partly UNVERIFIED, see the reference). */
+export type IgMedia = { id: string; caption?: string; permalink?: string; timestamp?: string; media_product_type?: string; comments_count?: number };
+/** An Instagram comment (IG Comment fields). */
+export type IgComment = {
+  id: string;
+  text?: string;
+  timestamp?: string;
+  username?: string;
+  from?: { id: string; username?: string };
+  hidden?: boolean;
+  parent_id?: string;
+  media?: { id: string };
+  replies?: { data?: IgComment[] };
+};
+/** The IG professional account linked to a Page (instagram_business_account). */
+export type LinkedInstagram = { id: string; username?: string; name?: string };
 
 /** One Send API request body (POST /{page-id}/messages). */
 export type SendMessageBody = {
@@ -287,9 +344,9 @@ export class MetaApi {
     return [res.first_name, res.last_name].filter(Boolean).join(" ").trim() || undefined;
   }
 
-  /** The Page's Messenger conversations, most recently active first. */
-  async conversations(pageId: string, limit = 25): Promise<GraphConversation[]> {
-    const res = await this.call<{ data: GraphConversation[] }>("GET", `${pageId}/conversations`, { platform: "messenger", fields: "id,updated_time,participants", limit });
+  /** The Page's Messenger (or, with platform "instagram", its IG account's) conversations, most recently active first. */
+  async conversations(pageId: string, limit = 25, platform: "messenger" | "instagram" = "messenger"): Promise<GraphConversation[]> {
+    const res = await this.call<{ data: GraphConversation[] }>("GET", `${pageId}/conversations`, { platform, fields: "id,updated_time,participants", limit });
     return res.data ?? [];
   }
 
@@ -302,6 +359,64 @@ export class MetaApi {
       fields: `messages.limit(${Math.min(limit, 20)}){id,created_time,from,to,message,attachments}`,
     });
     return res.messages?.data ?? [];
+  }
+
+  // ── Instagram (with the linked Page's token; this client is created with target "instagram") ──
+
+  /** The IG professional account linked to a Page, if any (GET /{page-id}?fields=instagram_business_account). */
+  async linkedInstagram(pageId: string): Promise<LinkedInstagram | null> {
+    const res = await this.call<{ instagram_business_account?: LinkedInstagram }>("GET", pageId, { fields: "instagram_business_account{id,username,name}" });
+    const ig = res.instagram_business_account;
+    return ig?.id && /^\d{1,40}$/.test(ig.id) ? ig : null;
+  }
+
+  /** The IG account's newest media, newest first (no stories; at most 10K items exist on the edge). */
+  async igMedia(igUserId: string, limit = 25): Promise<IgMedia[]> {
+    const res = await this.call<{ data: IgMedia[] }>("GET", `${igUserId}/media`, { fields: "id,caption,permalink,timestamp,media_product_type,comments_count", limit });
+    return res.data ?? [];
+  }
+
+  igMediaInfo(mediaId: string): Promise<IgMedia> {
+    return this.call<IgMedia>("GET", mediaId, { fields: "id,caption,permalink,timestamp" });
+  }
+
+  /**
+   * A media item's comments: top-level ones with their replies nested (the IG
+   * edge returns top-level comments only). Newest first is what Meta returns
+   * (UNVERIFIED ordering); the caller filters by time, so order doesn't matter.
+   */
+  async igComments(mediaId: string, max = 300): Promise<IgComment[]> {
+    const out: IgComment[] = [];
+    let after: string | undefined;
+    while (out.length < max) {
+      const res = await this.call<{ data: IgComment[]; paging?: { cursors?: { after?: string }; next?: string } }>("GET", `${mediaId}/comments`, {
+        fields: "id,text,timestamp,username,from{id,username},hidden,parent_id,replies{id,text,timestamp,username,from{id,username},hidden,parent_id}",
+        limit: 50,
+        after,
+      });
+      out.push(...(res.data ?? []));
+      after = res.paging?.next ? res.paging.cursors?.after : undefined;
+      if (!after) break;
+    }
+    return out;
+  }
+
+  /** Replies to an IG comment as the account: returns the new comment's id. */
+  async igReply(commentId: string, message: string): Promise<string> {
+    const res = await this.call<{ id: string }>("POST", `${commentId}/replies`, undefined, { message });
+    if (!res?.id) throw new MetaApiError("Graph POST :id/replies: no id in the answer", 200, undefined, undefined, "transient");
+    return res.id;
+  }
+
+  /** Hides or shows an IG comment (only the media owner can; their own comments can't be hidden). */
+  igSetHidden(commentId: string, hidden: boolean): Promise<{ success: boolean }> {
+    return this.call("POST", commentId, undefined, { hide: hidden });
+  }
+
+  /** A person's name as the IG account may see it (IG User Profile API, GET /{IGSID}?fields=name,username). */
+  async igProfileName(igsid: string): Promise<string | undefined> {
+    const res = await this.call<{ name?: string; username?: string }>("GET", igsid, { fields: "name,username" });
+    return res.name?.trim() || (res.username ? `@${res.username}` : undefined);
   }
 }
 

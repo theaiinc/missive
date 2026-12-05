@@ -1,5 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { canPrivateReply, formatRemaining, lastSeenId, messagingWindow, newClientKey, unreadCount, windowLabel, type SocialInbox } from "../social";
+import {
+  canPrivateReply,
+  formatRemaining,
+  groupAccounts,
+  lastSeenId,
+  messagingWindow,
+  newClientKey,
+  textLimit,
+  threadActions,
+  unreadCount,
+  windowLabel,
+  type SocialAccount,
+  type SocialInbox,
+} from "../social";
 
 const NOW = Date.parse("2026-12-05T12:00:00Z");
 const hoursAgo = (h: number) => new Date(NOW - h * 3_600_000).toISOString();
@@ -71,5 +84,52 @@ describe("lastSeenId (Messenger read receipts)", () => {
   it("marks nothing without a receipt or before any outbound", () => {
     expect(lastSeenId([...msgs], null)).toBeNull();
     expect(lastSeenId([...msgs], "2026-12-05T08:00:30Z")).toBeNull();
+  });
+});
+
+describe("Instagram in the UI", () => {
+  const account = (id: string, platform: SocialAccount["platform"], externalId: string, state: SocialAccount["state"] = {}): SocialAccount => ({
+    id,
+    platform,
+    name: id,
+    externalId,
+    status: "active",
+    lastError: null,
+    subscribedAt: null,
+    webhookExpiresAt: null,
+    backfilledAt: null,
+    cursorAt: null,
+    state,
+  });
+
+  it("lists an Instagram account under the Page it's linked to", () => {
+    const rows = groupAccounts([
+      account("fb", "facebook", "100"),
+      account("ig", "instagram", "178", { pageId: "100", username: "bugmole" }),
+      account("ms", "messenger", "100"),
+      account("fb2", "facebook", "200"),
+      account("ig-orphan", "instagram", "179", { pageId: "999" }),
+    ]);
+    expect(rows.map((r) => [r.account.id, r.under?.id ?? null])).toEqual([
+      ["fb", null],
+      ["ms", null],
+      ["ig", "ms"],
+      ["fb2", null],
+      ["ig-orphan", null],
+    ]);
+  });
+
+  it("narrows an Instagram account's actions per thread, with no like", () => {
+    const actions = ["reply", "private_reply", "hide", "delete", "dm"] as const;
+    expect(threadActions([...actions], "comment")).toEqual(["reply", "private_reply", "hide", "delete"]);
+    expect(threadActions([...actions], "dm")).toEqual(["dm"]);
+    expect(threadActions([...actions], "comment")).not.toContain("like");
+  });
+
+  it("caps Instagram text where the platform does", () => {
+    expect(textLimit("instagram", "dm")).toBe(1000);
+    expect(textLimit("instagram", "private_reply")).toBe(1000);
+    expect(textLimit("instagram", "reply")).toBe(2200);
+    expect(textLimit("facebook", "reply")).toBeUndefined();
   });
 });

@@ -95,6 +95,12 @@ export interface Env extends AiEnv {
   META_APP_ID?: string;
   /** Optional: the Graph API version calls are pinned to (backend meta-api.ts has the default). */
   META_GRAPH_VERSION?: string;
+  /**
+   * Optional var: "1" makes Facebook Login also ask for the Instagram permissions and connect
+   * each Page's linked Instagram account (backend meta-api.ts instagramEnabled). Leave unset
+   * until the Meta app has the Instagram use case, or Facebook refuses the login's scopes.
+   */
+  META_INSTAGRAM?: string;
   /** Optional: Argus call tracking for the social platforms (backend social/argus.ts). Off unless all three are set. */
   ARGUS_URL?: string;
   ARGUS_CLIENT_ID?: string;
@@ -211,6 +217,7 @@ export class MissiveApi extends Container<Env> {
       META_APP_ID: env.META_APP_ID ?? "",
       META_APP_SECRET: env.META_APP_SECRET ?? "",
       META_GRAPH_VERSION: env.META_GRAPH_VERSION ?? "",
+      META_INSTAGRAM: env.META_INSTAGRAM ?? "",
       ARGUS_URL: env.ARGUS_URL ?? "",
       ARGUS_CLIENT_ID: env.ARGUS_CLIENT_ID ?? "",
       ARGUS_CLIENT_SECRET: env.ARGUS_CLIENT_SECRET ?? "",
