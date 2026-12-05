@@ -101,6 +101,17 @@ export interface Env extends AiEnv {
    * until the Meta app has the Instagram use case, or Facebook refuses the login's scopes.
    */
   META_INSTAGRAM?: string;
+  /**
+   * Optional: the social inbox's YouTube channels (backend social/youtube-api.ts). The Google
+   * OAuth client of YouTube's own Cloud project (YouTube Data API v3 enabled, scope
+   * youtube.force-ssl); its Authorized redirect URI is <APP_URL>/api/v1/social/youtube/callback.
+   * YOUTUBE_CLIENT_ID is a var, YOUTUBE_CLIENT_SECRET a secret. "Connect a YouTube channel"
+   * answers 400 until both are set.
+   */
+  YOUTUBE_CLIENT_ID?: string;
+  YOUTUBE_CLIENT_SECRET?: string;
+  /** Optional: overrides that redirect URI. */
+  YOUTUBE_REDIRECT_URI?: string;
   /** Optional: Argus call tracking for the social platforms (backend social/argus.ts). Off unless all three are set. */
   ARGUS_URL?: string;
   ARGUS_CLIENT_ID?: string;
@@ -218,6 +229,9 @@ export class MissiveApi extends Container<Env> {
       META_APP_SECRET: env.META_APP_SECRET ?? "",
       META_GRAPH_VERSION: env.META_GRAPH_VERSION ?? "",
       META_INSTAGRAM: env.META_INSTAGRAM ?? "",
+      YOUTUBE_CLIENT_ID: env.YOUTUBE_CLIENT_ID ?? "",
+      YOUTUBE_CLIENT_SECRET: env.YOUTUBE_CLIENT_SECRET ?? "",
+      YOUTUBE_REDIRECT_URI: env.YOUTUBE_REDIRECT_URI ?? "",
       ARGUS_URL: env.ARGUS_URL ?? "",
       ARGUS_CLIENT_ID: env.ARGUS_CLIENT_ID ?? "",
       ARGUS_CLIENT_SECRET: env.ARGUS_CLIENT_SECRET ?? "",

@@ -38,9 +38,25 @@ export type SocialAccount = {
   webhookExpiresAt: string | null;
   backfilledAt: string | null;
   cursorAt: string | null;
-  /** pageId/username: an Instagram account's linked Facebook Page and its handle. */
-  state: { quotaDay?: string; quotaUsed?: number; quotaLimit?: number; pageId?: string; username?: string | null };
+  /**
+   * pageId/username: an Instagram account's linked Facebook Page and its handle.
+   * quota*: a YouTube channel's YouTube Data API units today (the Pacific day), and,
+   * after Google said the quota is spent, when calls start again.
+   */
+  state: { quotaDay?: string; quotaUsed?: number; quotaLimit?: number; quotaBlockedUntil?: string | null; pageId?: string; username?: string | null };
 };
+
+/** A YouTube channel's quota for Settings: "1,234 of 10,000 units today", and how full it is. Null for other platforms. */
+export function quotaLabel(account: Pick<SocialAccount, "platform" | "state">, now = Date.now()): { text: string; ratio: number; exhausted: boolean } | null {
+  const { quotaUsed, quotaLimit, quotaBlockedUntil } = account.state ?? {};
+  if (account.platform !== "youtube" || typeof quotaLimit !== "number" || quotaLimit <= 0) return null;
+  const used = Math.max(0, quotaUsed ?? 0);
+  const blocked = !!quotaBlockedUntil && Date.parse(quotaBlockedUntil) > now;
+  const exhausted = blocked || used >= quotaLimit;
+  const fmt = (n: number) => n.toLocaleString("en-US");
+  const text = exhausted ? `Quota used up (${fmt(used)} of ${fmt(quotaLimit)} units); resets at midnight Pacific` : `${fmt(used)} of ${fmt(quotaLimit)} quota units today`;
+  return { text, ratio: Math.min(1, used / quotaLimit), exhausted };
+}
 
 /**
  * Accounts in the order Settings lists them: each Page's accounts together,
@@ -80,6 +96,7 @@ export function threadActions(actions: SocialActionKind[], kind: "comment" | "dm
 export function textLimit(platform: SocialPlatform, kind: "reply" | "dm" | "private_reply"): number | undefined {
   // Instagram DMs are 1000 bytes of UTF-8 (the server counts bytes; accented text fits fewer characters).
   if (platform === "instagram") return kind === "reply" ? 2200 : 1000;
+  if (platform === "youtube") return 10_000;
   return undefined;
 }
 

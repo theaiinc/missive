@@ -21,7 +21,9 @@
   // The API container also gets META_APP_SECRET with META_APP_ID (a var, set once
   // the Meta app exists) for Facebook Login, META_INSTAGRAM ("1", a var, once the
   // Meta app has the Instagram permissions) to connect Pages' linked Instagram
-  // accounts too, and, optionally, ARGUS_URL,
+  // accounts too, YOUTUBE_CLIENT_ID (a var) and YOUTUBE_CLIENT_SECRET (a secret), the
+  // Google OAuth client of YouTube's own Cloud project, to connect YouTube channels
+  // (redirect https://missive.theaiinc.com/api/v1/social/youtube/callback), and, optionally, ARGUS_URL,
   // ARGUS_CLIENT_ID and ARGUS_CLIENT_SECRET for Argus call tracking.
   // The organizer and chat assistant run on Workers AI through /internal/ai (src/ai.ts).
   // Deploy: pnpm --filter @theaiinc/missive-edge run deploy (needs Docker).

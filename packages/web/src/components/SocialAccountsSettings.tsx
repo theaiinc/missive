@@ -7,27 +7,37 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { apiJson } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { groupAccounts, when, type SocialAccount } from "@/lib/social";
+import { groupAccounts, quotaLabel, when, type SocialAccount } from "@/lib/social";
 import { PlatformBadge, useTeams } from "@/pages/Social";
 
 const post = (url: string, body: unknown) => apiJson<any>(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 
-/** After Facebook's sign-in: pick which of the shared Pages join the team inbox. */
-function PagePicker({ state, onDone }: { state: string; onDone: () => void }) {
-  const { data, isError } = useQuery<{ teamId: string; pages: { id: string; name: string }[] }>({
-    queryKey: ["social-pending", state],
-    queryFn: () => apiJson(`/api/v1/social/meta/pending/${encodeURIComponent(state)}`),
+/** What each sign-in's picker lists and where it sends the choice. */
+const PICKERS = {
+  meta: { path: "meta", list: "pages", ids: "pageIds", noun: ["Page", "Pages"], provider: "Facebook", after: "Recent comments are coming in." },
+  youtube: { path: "youtube", list: "channels", ids: "channelIds", noun: ["channel", "channels"], provider: "Google", after: "Comments from the last 14 days come in over the next few minutes." },
+} as const;
+
+/** After Facebook's or Google's sign-in: pick which of the shared Pages or channels join the team inbox. */
+function PagePicker({ state, kind = "meta", onDone }: { state: string; kind?: keyof typeof PICKERS; onDone: () => void }) {
+  const cfg = PICKERS[kind];
+  const { data, isError } = useQuery<{ teamId: string; items: { id: string; name: string }[] }>({
+    queryKey: ["social-pending", kind, state],
+    queryFn: async () => {
+      const res = await apiJson<Record<string, any>>(`/api/v1/social/${cfg.path}/pending/${encodeURIComponent(state)}`);
+      return { teamId: res.teamId, items: res[cfg.list] ?? [] };
+    },
     retry: false,
   });
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
-  useEffect(() => setPicked(new Set(data?.pages.map((p) => p.id))), [data]);
-  if (isError) return <p className="text-xs text-destructive">That Facebook sign-in expired. Connect again.</p>;
+  useEffect(() => setPicked(new Set(data?.items.map((p) => p.id))), [data]);
+  if (isError) return <p className="text-xs text-destructive">That {cfg.provider} sign-in expired. Connect again.</p>;
   if (!data) return <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />;
   return (
     <div className="space-y-2 rounded-md border border-border p-3">
-      <p className="text-sm font-medium">Which Pages should this team answer?</p>
-      {data.pages.map((p) => (
+      <p className="text-sm font-medium">Which {cfg.noun[1]} should this team answer?</p>
+      {data.items.map((p) => (
         <label key={p.id} className="flex items-center gap-2 text-sm">
           <input
             type="checkbox"
@@ -48,8 +58,8 @@ function PagePicker({ state, onDone }: { state: string; onDone: () => void }) {
           disabled={!picked.size || busy}
           onClick={() => {
             setBusy(true);
-            void post(`/api/v1/social/meta/pending/${encodeURIComponent(state)}`, { pageIds: [...picked] })
-              .then((rows: unknown[]) => toast.success(`Connected ${rows.length} Page${rows.length === 1 ? "" : "s"}. Recent comments are coming in.`))
+            void post(`/api/v1/social/${cfg.path}/pending/${encodeURIComponent(state)}`, { [cfg.ids]: [...picked] })
+              .then((rows: unknown[]) => toast.success(`Connected ${rows.length} ${rows.length === 1 ? cfg.noun[0] : cfg.noun[1]}. ${cfg.after}`))
               .catch((e) => toast.error(e instanceof Error ? e.message : "Couldn't connect"))
               .finally(() => {
                 setBusy(false);
@@ -73,66 +83,83 @@ function TeamAccounts({ teamId, canModerate }: { teamId: string; canModerate: bo
     queryKey: ["social-accounts", teamId],
     queryFn: () => apiJson(`/api/v1/social/teams/${encodeURIComponent(teamId)}/accounts`),
   });
-  const [connecting, setConnecting] = useState(false);
+  const [connecting, setConnecting] = useState<"meta" | "youtube" | null>(null);
+  const connect = (kind: "meta" | "youtube", provider: string) => {
+    setConnecting(kind);
+    void post(`/api/v1/social/teams/${encodeURIComponent(teamId)}/${kind}/authorize`, {})
+      .then(({ url }: { url: string }) => window.location.assign(url))
+      .catch((e) => {
+        toast.error(e instanceof Error ? e.message : `Couldn't start ${provider} sign-in`);
+        setConnecting(null);
+      });
+  };
   return (
     <div className="space-y-2">
       {accounts?.length ? (
         <ul className="divide-y divide-border rounded-md border border-border">
-          {groupAccounts(accounts).map(({ account: a, under }) => (
-            <li key={a.id} className={cn("flex items-center gap-2 px-3 py-2 text-sm", under && "pl-8")}>
-              <PlatformBadge platform={a.platform} />
-              <span className="min-w-0 flex-1 truncate">
-                {a.name}
-                {under && <span className="text-xs text-muted-foreground"> · linked to {under.name}</span>}
-              </span>
-              {a.status === "needs_reauth" ? (
-                <span className="flex items-center gap-1 text-xs text-destructive" title={a.lastError ?? undefined}>
-                  <AlertTriangle className="h-3.5 w-3.5" /> Reconnect
+          {groupAccounts(accounts).map(({ account: a, under }) => {
+            const quota = quotaLabel(a);
+            return (
+              <li key={a.id} className={cn("flex items-center gap-2 px-3 py-2 text-sm", under && "pl-8")}>
+                <PlatformBadge platform={a.platform} />
+                <span className="min-w-0 flex-1 truncate">
+                  {a.name}
+                  {under && <span className="text-xs text-muted-foreground"> · linked to {under.name}</span>}
+                  {quota && (
+                    <span className="mt-1 flex items-center gap-2 text-xs text-muted-foreground" title="YouTube Data API units used today (the day resets at midnight Pacific time). Polling stops 1,000 units short so replies can still go.">
+                      <span className="h-1.5 w-24 overflow-hidden rounded bg-muted" role="meter" aria-label="YouTube quota used today" aria-valuemin={0} aria-valuemax={a.state.quotaLimit} aria-valuenow={a.state.quotaUsed ?? 0}>
+                        <span className={cn("block h-full", quota.exhausted ? "bg-destructive" : quota.ratio > 0.8 ? "bg-amber-500" : "bg-primary")} style={{ width: `${Math.round(quota.ratio * 100)}%` }} />
+                      </span>
+                      <span className={cn(quota.exhausted && "text-destructive")}>{quota.text}</span>
+                    </span>
+                  )}
                 </span>
-              ) : (
-                a.cursorAt && <span className="text-xs text-muted-foreground">checked {when(a.cursorAt)}</span>
-              )}
-              {canModerate && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  aria-label={`Disconnect ${a.name}`}
-                  onClick={() => {
-                    if (!window.confirm(`Disconnect ${a.name}? Its conversations stay in the inbox.`)) return;
-                    void apiJson(`/api/v1/social/teams/${encodeURIComponent(teamId)}/accounts/${encodeURIComponent(a.id)}`, { method: "DELETE" })
-                      .then(() => queryClient.invalidateQueries({ queryKey: ["social-accounts", teamId] }))
-                      .catch((e) => toast.error(e instanceof Error ? e.message : "Couldn't disconnect"));
-                  }}
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </Button>
-              )}
-            </li>
-          ))}
+                {a.status === "needs_reauth" ? (
+                  <span className="flex items-center gap-1 text-xs text-destructive" title={a.lastError ?? undefined}>
+                    <AlertTriangle className="h-3.5 w-3.5" /> Reconnect
+                  </span>
+                ) : (
+                  a.cursorAt && <span className="text-xs text-muted-foreground">checked {when(a.cursorAt)}</span>
+                )}
+                {canModerate && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    aria-label={`Disconnect ${a.name}`}
+                    onClick={() => {
+                      if (!window.confirm(`Disconnect ${a.name}? Its conversations stay in the inbox.`)) return;
+                      void apiJson(`/api/v1/social/teams/${encodeURIComponent(teamId)}/accounts/${encodeURIComponent(a.id)}`, { method: "DELETE" })
+                        .then(() => queryClient.invalidateQueries({ queryKey: ["social-accounts", teamId] }))
+                        .catch((e) => toast.error(e instanceof Error ? e.message : "Couldn't disconnect"));
+                    }}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </Button>
+                )}
+              </li>
+            );
+          })}
         </ul>
       ) : (
         <p className="text-xs text-muted-foreground">No accounts connected yet.</p>
       )}
       {canModerate && (
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={connecting}
-          onClick={() => {
-            setConnecting(true);
-            void post(`/api/v1/social/teams/${encodeURIComponent(teamId)}/meta/authorize`, {})
-              .then(({ url }: { url: string }) => window.location.assign(url))
-              .catch((e) => {
-                toast.error(e instanceof Error ? e.message : "Couldn't start Facebook sign-in");
-                setConnecting(false);
-              });
-          }}
-        >
-          {connecting ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : <Plus className="mr-1 h-3.5 w-3.5" />}
-          Connect a Facebook Page
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" size="sm" disabled={!!connecting} onClick={() => connect("meta", "Facebook")}>
+            {connecting === "meta" ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : <Plus className="mr-1 h-3.5 w-3.5" />}
+            Connect a Facebook Page
+          </Button>
+          <Button variant="outline" size="sm" disabled={!!connecting} onClick={() => connect("youtube", "Google")}>
+            {connecting === "youtube" ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : <Plus className="mr-1 h-3.5 w-3.5" />}
+            Connect a YouTube channel
+          </Button>
+        </div>
       )}
-      {canModerate && <p className="text-xs text-muted-foreground">A Page joins for its comments and its Messenger messages, if you allow messaging when Facebook asks. If Instagram is enabled on this server, the Instagram professional account linked to the Page joins too, for its comments and DMs.</p>}
+      {canModerate && (
+        <p className="text-xs text-muted-foreground">
+          A Page joins for its comments and its Messenger messages, if you allow messaging when Facebook asks. If Instagram is enabled on this server, the Instagram professional account linked to the Page joins too, for its comments and DMs. A YouTube channel joins for its videos' comments, checked every 5 minutes within YouTube's daily quota.
+        </p>
+      )}
       {!canModerate && <p className="text-xs text-muted-foreground">Only the group's owner and moderators connect accounts.</p>}
     </div>
   );
@@ -146,6 +173,7 @@ export function SocialAccountsSettings() {
   const [groupId, setGroupId] = useState("");
   const [name, setName] = useState("");
   const pick = params.get("social_pick");
+  const youtubePick = params.get("youtube_pick");
   const error = params.get("social_error");
 
   useEffect(() => {
@@ -159,6 +187,7 @@ export function SocialAccountsSettings() {
   const clearPick = () => {
     const next = new URLSearchParams(params);
     next.delete("social_pick");
+    next.delete("youtube_pick");
     setParams(next, { replace: true });
     void queryClient.invalidateQueries({ queryKey: ["social-accounts"] });
   };
@@ -172,6 +201,7 @@ export function SocialAccountsSettings() {
         </p>
       </div>
       {pick && <PagePicker state={pick} onDone={clearPick} />}
+      {youtubePick && <PagePicker state={youtubePick} kind="youtube" onDone={clearPick} />}
       {data?.teams.map((t) => (
         <div key={t.id} className="space-y-2">
           <p className="text-sm font-medium">

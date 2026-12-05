@@ -65,6 +65,28 @@ export class SocialController {
     return this.social.connectPages(state, Array.isArray(body?.pageIds) ? body.pageIds.map(String) : []);
   }
 
+  /** Google sign-in for the team's YouTube channel: the browser goes to the returned URL. */
+  @Post("teams/:teamId/youtube/authorize")
+  youtubeAuthorize(@Param("teamId") teamId: string) {
+    return this.social.youtubeAuthorize(teamId);
+  }
+
+  /** Google's redirect after the consent screen (an Authorized redirect URI of the YouTube OAuth client). */
+  @Get("youtube/callback")
+  async youtubeCallback(@Query("code") code: string | undefined, @Query("state") state: string | undefined, @Query("error") error: string | undefined, @Res() res: Response) {
+    res.redirect(302, await this.social.youtubeCallback(code, state, error));
+  }
+
+  @Get("youtube/pending/:state")
+  pendingChannels(@Param("state") state: string) {
+    return this.social.pendingChannels(state);
+  }
+
+  @Post("youtube/pending/:state")
+  connectChannels(@Param("state") state: string, @Body() body: { channelIds: string[] }) {
+    return this.social.connectChannels(state, Array.isArray(body?.channelIds) ? body.channelIds.map(String) : []);
+  }
+
   @Get("teams/:teamId/inbox")
   inbox(@Param("teamId") teamId: string, @Query("status") status?: string) {
     return this.social.inbox(teamId, status === "done" || status === "all" ? status : "open");

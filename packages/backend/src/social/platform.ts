@@ -17,6 +17,14 @@ export type AdapterContext = {
   credentials: Credentials;
   /** Saves refreshed tokens (an OAuth refresh) back to the connector. */
   saveCredentials(next: Credentials): Promise<void>;
+  /**
+   * Read-modify-write of the account's state (social_accounts.state), atomic
+   * against other writers (the poller and the outbox can run at once): `update`
+   * gets the current state and returns the keys to change (or null for none),
+   * and may throw to refuse (nothing is written). Resolves to the state after.
+   * The YouTube quota meter lives here.
+   */
+  updateState(update: (state: Record<string, unknown>) => Record<string, unknown> | null): Promise<Record<string, unknown>>;
 };
 
 /** What perform knows about the thread an action is in (rules like the Messenger window are checked again at send time). */
@@ -51,14 +59,17 @@ export interface PlatformAdapter {
 }
 
 /** An error a connector can be classified by: Meta, Google, LinkedIn and TikTok errors all carry `kind`. */
-type Classified = { kind?: string; code?: unknown; subcode?: unknown; message?: string };
+type Classified = { kind?: string; code?: unknown; subcode?: unknown; message?: string; retryAt?: unknown };
 
 /** How an attempt ended, from what perform threw. Unknown errors count as transient (retried). */
 export function outcomeOf(error: unknown): Exclude<AttemptOutcome, { ok: true }> {
   const e = (error ?? {}) as Classified;
   const kind = e.kind === "auth" || e.kind === "rate_limit" || e.kind === "policy" || e.kind === "invalid" || e.kind === "transient" ? e.kind : "transient";
   const code = e.code !== undefined ? `${String(e.code)}${e.subcode !== undefined ? `/${String(e.subcode)}` : ""}` : kind;
-  return { ok: false, kind, code, message: (e.message ?? String(error)).slice(0, 300) };
+  const message = (e.message ?? String(error)).slice(0, 300);
+  // A rate limit that knows when it lifts (YouTube's daily quota: the next Pacific midnight).
+  const retryAt = kind === "rate_limit" && typeof e.retryAt === "number" && Number.isFinite(e.retryAt) ? e.retryAt : undefined;
+  return retryAt !== undefined ? { ok: false, kind, code, message, retryAt } : { ok: false, kind, code, message };
 }
 
 /**

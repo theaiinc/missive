@@ -21,7 +21,7 @@ export type OutboxState = "pending" | "sent" | "failed" | "blocked";
 /** How one attempt ended, as the platform connector reports it. */
 export type AttemptOutcome =
   | { ok: true; platformId?: string }
-  | { ok: false; kind: "auth" | "rate_limit" | "transient" | "policy" | "invalid"; code?: string; message: string };
+  | { ok: false; kind: "auth" | "rate_limit" | "transient" | "policy" | "invalid"; code?: string; message: string; retryAt?: number };
 
 export const OUTBOX_MAX_ATTEMPTS = WEBHOOK_BACKOFF_MS.length + 1;
 
@@ -32,7 +32,9 @@ export function nextOutboxStep(outcome: AttemptOutcome, attempts: number, now = 
   if (outcome.kind === "policy" || outcome.kind === "auth" || outcome.kind === "invalid") return { state: "blocked" };
   if (attempts >= OUTBOX_MAX_ATTEMPTS) return { state: "failed" };
   const delay = WEBHOOK_BACKOFF_MS[Math.max(0, attempts - 1)] ?? WEBHOOK_BACKOFF_MS[WEBHOOK_BACKOFF_MS.length - 1]!;
-  return { state: "pending", nextAttemptAt: new Date(now + delay) };
+  // A limit that says when it lifts (a daily quota) is waited out rather than retried into.
+  const at = Math.max(now + delay, outcome.kind === "rate_limit" && outcome.retryAt ? outcome.retryAt : 0);
+  return { state: "pending", nextAttemptAt: new Date(at) };
 }
 
 /** A person-facing reason for a blocked or failed send. */

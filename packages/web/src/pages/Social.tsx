@@ -94,9 +94,9 @@ function Inbox({ teamId, inbox, activeId, members }: { teamId: string; inbox: So
             <div key={`${account.id}:${p.postId ?? "dm"}`} className="border-b border-border">
               <div className="flex items-center gap-2 px-4 pt-2 text-xs text-muted-foreground">
                 <MessageSquareText className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">{p.postExcerpt || (p.postId ? "Post" : "Direct messages")}</span>
+                <span className="truncate">{p.postExcerpt || (p.postId ? (account.platform === "youtube" ? "Video" : "Post") : "Direct messages")}</span>
                 {p.postUrl && (
-                  <a href={p.postUrl} target="_blank" rel="noreferrer noopener" className="shrink-0 hover:text-foreground" aria-label="Open the post">
+                  <a href={p.postUrl} target="_blank" rel="noreferrer noopener" className="shrink-0 hover:text-foreground" aria-label={account.platform === "youtube" ? "Open the video on YouTube" : "Open the post"}>
                     <ExternalLink className="h-3 w-3" />
                   </a>
                 )}
@@ -147,7 +147,7 @@ function Inbox({ teamId, inbox, activeId, members }: { teamId: string; inbox: So
           ))}
         </section>
       ))}
-      {empty && <p className="p-6 text-sm text-muted-foreground">Nothing waiting. New comments show up here within seconds.</p>}
+      {empty && <p className="p-6 text-sm text-muted-foreground">Nothing waiting. New comments show up here within seconds (YouTube's within about 5 minutes).</p>}
     </div>
   );
 }
@@ -176,6 +176,8 @@ function OutboxNotice({ item, onRetry }: { item: OutboxItem; onRetry: () => void
 
 function Message({ m, accountName, members, can, act }: { m: SocialMessage; accountName: string; members: Map<string, TeamMember>; can: (k: SocialActionKind) => boolean; act: (kind: SocialActionKind, extra: Record<string, unknown>) => void }) {
   const ours = m.direction === "outbound";
+  // YouTube hides by holding a comment for review, and removes others' comments by rejecting them.
+  const youtube = m.provider === "youtube";
   const deleted = m.status === "deleted";
   const by = m.sentBy ? members.get(m.sentBy) : undefined;
   return (
@@ -185,7 +187,7 @@ function Message({ m, accountName, members, can, act }: { m: SocialMessage; acco
           <span className="font-medium">{ours ? accountName : (m.from.name ?? "Someone")}</span>
           {ours && by && <span>· {by.name ?? by.email}</span>}
           <time dateTime={m.receivedAt}>{when(m.receivedAt)}</time>
-          {m.hidden && <span className="rounded bg-background/40 px-1">hidden</span>}
+          {m.hidden && <span className="rounded bg-background/40 px-1">{youtube ? "held for review" : "hidden"}</span>}
           {deleted && <span className="rounded bg-background/40 px-1">deleted</span>}
           {m.liked && <Heart className="h-3 w-3 fill-current" aria-label="Liked" />}
         </div>
@@ -214,7 +216,7 @@ function Message({ m, accountName, members, can, act }: { m: SocialMessage; acco
               <button
                 type="button"
                 className="rounded p-0.5 hover:bg-background/40"
-                aria-label={m.hidden ? "Show the comment again" : "Hide the comment"}
+                aria-label={m.hidden ? (youtube ? "Publish the comment again" : "Show the comment again") : youtube ? "Hold the comment for review" : "Hide the comment"}
                 onClick={() => act("hide", { messageId: m.providerMessageId, hidden: !m.hidden })}
               >
                 {m.hidden ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
@@ -224,9 +226,10 @@ function Message({ m, accountName, members, can, act }: { m: SocialMessage; acco
               <button
                 type="button"
                 className="rounded p-0.5 hover:bg-background/40"
-                aria-label="Delete the comment"
+                aria-label={youtube ? "Remove the comment from the video" : "Delete the comment"}
                 onClick={() => {
-                  if (window.confirm("Delete this comment on the platform? This can't be undone.")) act("delete", { messageId: m.providerMessageId });
+                  const ask = youtube ? "Remove this comment from the video? YouTube rejects it; this can't be undone." : "Delete this comment on the platform? This can't be undone.";
+                  if (window.confirm(ask)) act("delete", { messageId: m.providerMessageId });
                 }}
               >
                 <Trash2 className="h-3.5 w-3.5" />
@@ -368,9 +371,16 @@ function ThreadPane({ teamId, threadId, members }: { teamId: string; threadId: s
         <PlatformBadge platform={t.platform} />
         <div className="min-w-0 flex-1">
           <p className="truncate text-sm font-medium">{t.authorName ?? "Conversation"}</p>
-          {t.postExcerpt && (
+          {(t.postExcerpt || t.postUrl) && (
             <p className="truncate text-xs text-muted-foreground">
-              on {t.postUrl ? <a href={t.postUrl} target="_blank" rel="noreferrer noopener" className="underline">{t.postExcerpt}</a> : t.postExcerpt}
+              on{" "}
+              {t.postUrl ? (
+                <a href={t.postUrl} target="_blank" rel="noreferrer noopener" className="underline">
+                  {t.postExcerpt || (t.platform === "youtube" ? "the video" : "the post")}
+                </a>
+              ) : (
+                t.postExcerpt
+              )}
             </p>
           )}
         </div>
