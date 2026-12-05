@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canPrivateReply, formatRemaining, messagingWindow, newClientKey, unreadCount, windowLabel, type SocialInbox } from "../social";
+import { canPrivateReply, formatRemaining, lastSeenId, messagingWindow, newClientKey, unreadCount, windowLabel, type SocialInbox } from "../social";
 
 const NOW = Date.parse("2026-12-05T12:00:00Z");
 const hoursAgo = (h: number) => new Date(NOW - h * 3_600_000).toISOString();
@@ -55,5 +55,21 @@ describe("helpers", () => {
     const inbox = { accounts: [{ posts: [{ threads: [t(2), t(0)] }, { threads: [t(1)] }] }, { posts: [] }] } as unknown as SocialInbox;
     expect(unreadCount(inbox)).toBe(3);
     expect(unreadCount(undefined)).toBe(0);
+  });
+});
+
+describe("lastSeenId (Messenger read receipts)", () => {
+  const msgs = [
+    { id: "a", direction: "inbound", receivedAt: "2026-12-05T08:00:00Z" },
+    { id: "b", direction: "outbound", receivedAt: "2026-12-05T08:01:00Z" },
+    { id: "c", direction: "outbound", receivedAt: "2026-12-05T08:03:00Z" },
+  ] as const;
+  it("marks the last outbound message sent before the read watermark", () => {
+    expect(lastSeenId([...msgs], "2026-12-05T08:02:00Z")).toBe("b");
+    expect(lastSeenId([...msgs], "2026-12-05T08:05:00Z")).toBe("c");
+  });
+  it("marks nothing without a receipt or before any outbound", () => {
+    expect(lastSeenId([...msgs], null)).toBeNull();
+    expect(lastSeenId([...msgs], "2026-12-05T08:00:30Z")).toBeNull();
   });
 });

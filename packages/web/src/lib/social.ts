@@ -93,6 +93,8 @@ export type SocialThreadDetail = {
     authorName: string | null;
     lastInboundAt: string | null;
     privateReplyAt: string | null;
+    /** Messenger: when the person last read the conversation. */
+    peerReadAt?: string | null;
     status: "open" | "done";
   };
   account: { id: string; platform: SocialPlatform; name: string; status: string; externalId: string } | null;
@@ -157,6 +159,15 @@ export function windowLabel(w: MessagingWindow): string | null {
 export function canPrivateReply(commentAt: string | null, privateReplyAt: string | null, now = Date.now()): boolean {
   if (!commentAt || privateReplyAt) return false;
   return now < Date.parse(commentAt) + PRIVATE_REPLY_WINDOW_MS;
+}
+
+/** The last message the account sent that the person has read (Messenger read receipts), for a "Seen" mark. */
+export function lastSeenId(messages: Pick<Missive, "id" | "direction" | "receivedAt">[], peerReadAt: string | null | undefined): string | null {
+  if (!peerReadAt) return null;
+  const readAt = Date.parse(peerReadAt);
+  let seen: string | null = null;
+  for (const m of messages) if (m.direction === "outbound" && Date.parse(m.receivedAt) <= readAt) seen = m.id;
+  return seen;
 }
 
 /** Short relative time for lists. */

@@ -8,11 +8,14 @@ import { requireTeamId, requireUser, runAsTeam } from "../request-context";
 import { safeError } from "../log-safe";
 import { trackSocial } from "./argus";
 import { FacebookAdapter, type FacebookCredentials } from "./facebook.adapter";
-import { exchangeMetaCode, MetaApi, metaAppConfig, metaLoginUrl, PAGE_COMMENT_SCOPES, type ManagedPage } from "./meta-api";
+import { exchangeMetaCode, FEED_WEBHOOK_FIELDS, MESSENGER_WEBHOOK_FIELDS, MetaApi, metaAppConfig, metaLoginUrl, META_LOGIN_SCOPES, type ManagedPage } from "./meta-api";
 import { excerpt, normalizeFeedChange } from "./meta-normalize";
+import { normalizeMessagingEvent, psidOf } from "./messenger-normalize";
+import { checkDmWindow, checkPrivateReply } from "./messenger-window";
+import { MessengerAdapter } from "./messenger.adapter";
 import { outcomeOf, SocialRuleError, type AdapterContext, type Credentials, type PlatformAdapter } from "./platform";
 import { SocialOutbox, idempotencyKey, type OutboxRow } from "./social-outbox";
-import { SocialStore, socialThreadId, type SocialAccountRow, type SocialThreadRow } from "./social-store";
+import { SocialStore, socialMissiveId, socialThreadId, type SocialAccountRow, type SocialThreadRow } from "./social-store";
 import { PLATFORM_NAMES, type OutboxPayload, type SocialActionKind, type SocialChange, type SocialItem, type SocialPlatform } from "./social-types";
 import { canModerate, TeamsService, type GroupRole } from "./teams.service";
 import type { MetaEntry } from "./social-events";
@@ -21,7 +24,25 @@ import type { MetaEntry } from "./social-events";
 export const BACKFILL_DAYS = 14;
 /** Media copied into Missive on ingest (platform media URLs expire). */
 const MEDIA_MAX_BYTES = 10 * 1024 * 1024;
-const MEDIA_TYPES = /^(image\/(jpeg|png|gif|webp)|video\/mp4)$/;
+/** Images, video, Messenger voice notes and common documents; anything else stays a link. */
+const MEDIA_TYPES: Record<string, string> = {
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/gif": "gif",
+  "image/webp": "webp",
+  "video/mp4": "mp4",
+  "audio/mp4": "m4a",
+  "audio/mpeg": "mp3",
+  "audio/aac": "aac",
+  "application/pdf": "pdf",
+  "text/plain": "txt",
+  "text/csv": "csv",
+  "application/msword": "doc",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+  "application/vnd.ms-excel": "xls",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
+};
 const MAX_TEXT = 8000;
 
 export type SocialThreadSummary = {
@@ -75,6 +96,7 @@ export class SocialService {
     private readonly events: EventEmitter2,
   ) {
     this.register(new FacebookAdapter());
+    this.register(new MessengerAdapter());
   }
 
   /** Adds (or, in tests, replaces) a platform. */
@@ -113,7 +135,7 @@ export class SocialService {
   // ── Connecting a Facebook Page (Facebook Login) ──
 
   /** Where to send a moderator so they can let Missive act for their Pages. */
-  async metaAuthorize(teamId: string, scopes: string[] = PAGE_COMMENT_SCOPES): Promise<{ url: string }> {
+  async metaAuthorize(teamId: string, scopes: string[] = META_LOGIN_SCOPES): Promise<{ url: string }> {
     const config = metaAppConfig();
     if (!config) throw new BadRequestException("The Meta app isn't set up on this server (META_APP_ID, META_APP_SECRET)");
     return this.teams.asMember(
@@ -179,25 +201,52 @@ export class SocialService {
       p.teamId,
       async () => {
         const connected: SocialAccountRow[] = [];
-        for (const page of chosen) connected.push(await this.connectFacebookPage(page));
+        for (const page of chosen) connected.push(...(await this.connectPage(page)));
         return connected;
       },
       { moderate: true },
     );
   }
 
-  /** Inside runAsTeam: one Page connected for its comments. Exported for Messenger/Instagram to build on. */
-  async connectFacebookPage(page: ManagedPage, fields: string[] = ["feed"]): Promise<SocialAccountRow> {
+  /**
+   * Inside runAsTeam: one Page connected for its comments ("facebook") and,
+   * when the person granted it, its Messenger DMs ("messenger"). The two
+   * accounts share one connector (the Page token) and one webhook
+   * subscription; the webhook router sends either kind of event to the team.
+   * Returns the Page's accounts, the comments one first.
+   */
+  async connectFacebookPage(page: ManagedPage, fields: string[] = FEED_WEBHOOK_FIELDS): Promise<SocialAccountRow> {
+    return (await this.connectPage(page, fields))[0]!;
+  }
+
+  private async connectPage(page: ManagedPage, feedFields: string[] = FEED_WEBHOOK_FIELDS): Promise<SocialAccountRow[]> {
     const credentials: FacebookCredentials = { pageId: page.id, pageAccessToken: page.accessToken };
     const connector = await this.connectors.save("facebook", { provider: "facebook", label: page.name, email: page.id, tokens: credentials, connectedAt: new Date().toISOString() });
-    await new MetaApi(page.accessToken).subscribeApp(page.id, fields);
-    const account = await this.store.upsertAccount({ platform: "facebook", externalId: page.id, displayName: page.name, connectorId: connector.id, subscribedAt: new Date() });
-    await this.outbox.retryBlockedAuth(account.id);
+    const api = new MetaApi(page.accessToken);
+    // Messenger needs the MESSAGING task on the Page (an empty list: Meta didn't say, so try) and pages_messaging.
+    let messenger = page.tasks.length === 0 || page.tasks.includes("MESSAGING");
+    if (messenger) {
+      try {
+        await api.subscribeApp(page.id, [...feedFields, ...MESSENGER_WEBHOOK_FIELDS]);
+      } catch (e) {
+        // Declined pages_messaging (Facebook Login lets people untick it) or Messenger not added to the app:
+        // the Page still joins for its comments.
+        if (outcomeOf(e).kind !== "policy" && outcomeOf(e).kind !== "invalid") throw e;
+        this.log.warn(`Page ${page.id}: Messenger webhooks refused (${outcomeOf(e).code}); connecting comments only`);
+        messenger = false;
+      }
+    }
+    if (!messenger) await api.subscribeApp(page.id, feedFields);
+    const accounts = [await this.store.upsertAccount({ platform: "facebook", externalId: page.id, displayName: page.name, connectorId: connector.id, subscribedAt: new Date() })];
+    if (messenger) accounts.push(await this.store.upsertAccount({ platform: "messenger", externalId: page.id, displayName: page.name, connectorId: connector.id, subscribedAt: new Date() }));
     const team = requireTeamId();
+    for (const account of accounts) {
+      await this.outbox.retryBlockedAuth(account.id);
+      this.events.emit("social.account_connected", { teamId: team, platform: account.platform });
+      void runAsTeam(team, null, () => this.reconcile(account, true)).catch((e) => this.log.warn(`Backfill for social account ${account.id} failed: ${safeError(e)}`));
+    }
     this.wake(team);
-    this.events.emit("social.account_connected", { teamId: team, platform: account.platform });
-    void runAsTeam(team, null, () => this.reconcile(account, true)).catch((e) => this.log.warn(`Backfill for social account ${account.id} failed: ${safeError(e)}`));
-    return account;
+    return accounts;
   }
 
   async disconnect(teamId: string, accountId: string): Promise<void> {
@@ -209,7 +258,15 @@ export class SocialService {
         if (account.platform === "facebook" || account.platform === "messenger" || account.platform === "instagram") {
           const ctx = await this.context(account).catch(() => null);
           const token = (ctx?.credentials as FacebookCredentials | undefined)?.pageAccessToken;
-          if (token) await new MetaApi(token).unsubscribeApp(account.externalId).catch((e) => this.log.warn(`Unsubscribing a Page failed: ${safeError(e)}`));
+          // The Page's comments and Messenger share one subscription: keep the other half's fields if it stays.
+          const sibling = account.platform === "facebook" ? "messenger" : account.platform === "messenger" ? "facebook" : null;
+          const keeps = sibling ? await this.store.accountByExternal(sibling, account.externalId) : null;
+          if (token) {
+            const api = new MetaApi(token);
+            // UNVERIFIED: a POST to subscribed_apps is taken to replace the Page's field list (not add to it).
+            const done = keeps ? api.subscribeApp(account.externalId, keeps.platform === "facebook" ? FEED_WEBHOOK_FIELDS : MESSENGER_WEBHOOK_FIELDS) : api.unsubscribeApp(account.externalId);
+            await done.catch((e) => this.log.warn(`Updating a Page's webhook subscription failed: ${safeError(e)}`));
+          }
         }
         await this.store.removeAccount(account.id);
         const others = (await this.store.accounts()).some((a) => a.connectorId === account.connectorId);
@@ -225,9 +282,22 @@ export class SocialService {
   async ingestMeta(account: SocialAccountRow, object: string, entry: MetaEntry): Promise<number> {
     let filed = 0;
     if (object === "page") {
-      for (const change of entry.changes ?? []) {
-        const c = normalizeFeedChange(entry.id, change);
-        if (c && (await this.apply(account, c))) filed++;
+      // The router hands over whichever of the Page's accounts it found first: comments file into the
+      // "facebook" one, Messenger into the "messenger" one (skipped if the Page isn't connected for it).
+      const sibling = (platform: SocialPlatform) => (account.platform === platform ? Promise.resolve(account) : this.store.accountByExternal(platform, entry.id));
+      if (entry.changes?.length) {
+        const comments = await sibling("facebook");
+        for (const change of entry.changes) {
+          const c = comments && normalizeFeedChange(entry.id, change);
+          if (c && (await this.apply(comments, c))) filed++;
+        }
+      }
+      if (entry.messaging?.length) {
+        const dms = await sibling("messenger");
+        for (const event of entry.messaging) {
+          const c = dms && dms.status !== "disabled" ? normalizeMessagingEvent(entry.id, event) : null;
+          if (c && (await this.apply(dms!, c))) filed++;
+        }
       }
     }
     return filed;
@@ -240,16 +310,54 @@ export class SocialService {
       await this.store.markHidden(change.platform, change.messageId, change.hidden);
       return true;
     }
+    if (change.type === "read") return this.store.markPeerRead(change.platform, change.threadKey, change.at);
     const item = change.item;
     if (item.kind === "comment" && item.postId && (!item.postUrl || !item.postExcerpt)) await this.fillPost(account, item);
+    if (item.platform === "messenger" && !item.fromAccount && !item.authorName) await this.fillName(account, item);
     // Our own send coming back (a feed event by the Page, a Messenger echo): who in the team sent it.
-    const sentBy = item.fromAccount ? (await this.outbox.byPlatformId(item.messageId))?.createdBy ?? null : null;
+    // An echo from Meta Business Suite or another tool matches nothing and is filed with no sender.
+    const sentBy = item.fromAccount ? await this.senderOf(item) : null;
     const filed = await this.store.file(account, { ...item, text: item.text.slice(0, MAX_TEXT) }, sentBy);
     if (filed.isNew && item.attachments.length) await this.copyMedia(item, filed.missive.id);
     if (filed.isNew && !item.fromAccount && opts.notify !== false) {
       this.events.emit("social.received", { teamId: requireTeamId(), account: { id: account.id, platform: account.platform, name: account.displayName }, missive: filed.missive });
     }
     return true;
+  }
+
+  /** Who in the team sent an outbound item: the outbox row with its platform id, or (an echo that beat the send's answer) the one its metadata names. */
+  private async senderOf(item: SocialItem): Promise<string | null> {
+    const byId = await this.outbox.byPlatformId(item.messageId);
+    if (byId) return byId.createdBy;
+    if (!item.echoRef) return null;
+    const row = await this.outbox.get(item.echoRef);
+    return row && row.accountId && (row.kind === "dm" || row.kind === "private_reply") ? row.createdBy : null;
+  }
+
+  /** PSID → name, so a burst of messages from one person asks once. */
+  private readonly names = new Map<string, string | null>();
+
+  /** Webhook DMs carry no names: a new conversation looks the person up once (best effort). */
+  private async fillName(account: SocialAccountRow, item: SocialItem) {
+    const key = `${account.id}:${item.authorId}`;
+    if (this.names.has(key)) {
+      item.authorName = this.names.get(key) ?? undefined;
+      return;
+    }
+    const known = await this.store.socialThread(socialThreadId(requireTeamId(), item.platform, item.threadKey));
+    if (known?.authorName) {
+      item.authorName = known.authorName;
+      return;
+    }
+    let name: string | undefined;
+    try {
+      name = await (this.adapter("messenger") as MessengerAdapter).api(await this.context(account)).profileName(item.authorId);
+    } catch (e) {
+      this.log.warn(`Couldn't read a Messenger profile for social account ${account.id}: ${safeError(e)}`);
+    }
+    if (this.names.size > 2000) this.names.clear();
+    this.names.set(key, name ?? null);
+    item.authorName = name;
   }
 
   private async fillPost(account: SocialAccountRow, item: SocialItem) {
@@ -271,22 +379,26 @@ export class SocialService {
     item.postExcerpt ??= post?.excerpt;
   }
 
+  /** How media is downloaded (tests replace it). */
+  fetchMedia: typeof fetch = (input, init) => fetch(input, init);
+
   /** Copies an item's media into Missive (encrypted attachments): platform media links expire. */
   private async copyMedia(item: SocialItem, missiveId: string) {
     const files = [];
     for (const [i, a] of item.attachments.slice(0, 4).entries()) {
       try {
-        const target = item.platform === "messenger" ? "facebook" : item.platform;
-        const res = await trackSocial(target, () => fetch(a.url, { signal: AbortSignal.timeout(20_000) }));
-        const type = (res.headers.get("content-type") ?? "").split(";")[0]!.trim();
+        if (a.type === "link") continue;
+        const res = await trackSocial(item.platform, () => this.fetchMedia(a.url, { signal: AbortSignal.timeout(20_000) }));
+        const type = (res.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
         const size = Number(res.headers.get("content-length") ?? 0);
-        if (!res.ok || !MEDIA_TYPES.test(type) || size > MEDIA_MAX_BYTES) {
+        const ext = MEDIA_TYPES[type];
+        if (!res.ok || !ext || size > MEDIA_MAX_BYTES) {
           await res.body?.cancel().catch(() => undefined);
           continue;
         }
         const content = Buffer.from(await res.arrayBuffer());
         if (content.length > MEDIA_MAX_BYTES) continue;
-        files.push({ filename: `${a.type}-${i + 1}.${type.split("/")[1]}`, mimeType: type, content });
+        files.push({ filename: `${a.type}-${i + 1}.${ext}`, mimeType: type, content });
       } catch (e) {
         this.log.warn(`Couldn't copy ${item.platform} media: ${safeError(e)}`);
       }
@@ -340,11 +452,12 @@ export class SocialService {
       if (!thread) throw new NotFoundException("No such thread");
       const account = await this.store.account(thread.accountId);
       if (!account) throw new NotFoundException("The thread's account isn't connected any more");
-      const adapter = this.adapter(account.platform);
-      if (!(adapter.actions as readonly string[]).includes(req.kind)) throw new BadRequestException(`${PLATFORM_NAMES[account.platform]} can't do that`);
+      if (!(await this.actionsFor(account)).includes(req.kind)) throw new BadRequestException(`${PLATFORM_NAMES[account.platform]} can't do that`);
       this.checkRole(req.kind, role);
       const payload = await this.payloadFor(thread, account, req);
-      const row = await this.outbox.enqueue({ accountId: account.id, threadId, kind: req.kind, payload, key: idempotencyKey(teamId, req.kind, payload, req.clientKey), createdBy: user.id });
+      // A private reply's key is the comment itself: one per comment, whoever sends it and however often.
+      const key = req.kind === "private_reply" ? `${teamId}:private_reply:${payload.targetId}` : idempotencyKey(teamId, req.kind, payload, req.clientKey);
+      const row = await this.outbox.enqueue({ accountId: account.id, threadId, kind: req.kind, payload, key, createdBy: user.id });
       return row.state === "pending" ? ((await this.attempt(row.id)) ?? row) : row;
     });
   }
@@ -364,6 +477,20 @@ export class SocialService {
     });
   }
 
+  /**
+   * What the team can do on this account's threads: the platform's actions,
+   * less a Facebook private reply when the Page isn't connected for Messenger
+   * (it is a Messenger message, and needs pages_messaging).
+   */
+  async actionsFor(account: SocialAccountRow): Promise<SocialActionKind[]> {
+    const actions = [...(this.adapters.get(account.platform)?.actions ?? [])];
+    if (account.platform === "facebook" && actions.includes("private_reply")) {
+      const messenger = await this.store.accountByExternal("messenger", account.externalId);
+      if (!messenger || messenger.status === "disabled") return actions.filter((a) => a !== "private_reply");
+    }
+    return actions;
+  }
+
   private checkRole(kind: SocialActionKind, role: GroupRole) {
     if ((kind === "hide" || kind === "delete") && !canModerate(role)) throw new ForbiddenException("Only the group's owners and moderators can hide or delete");
   }
@@ -377,10 +504,25 @@ export class SocialService {
       case "reply":
         if (!text && !imageUrl) throw new BadRequestException("Nothing to send");
         return { targetId: threadKey, text, imageUrl };
-      case "dm":
-      case "private_reply":
+      case "dm": {
+        if (thread.kind !== "dm") throw new BadRequestException("That isn't a conversation");
         if (!text && !imageUrl) throw new BadRequestException("Nothing to send");
-        return { targetId: req.kind === "private_reply" ? (req.messageId ?? threadKey) : threadKey, recipientId: thread.authorExternalId ?? undefined, text, imageUrl, tag: req.tag };
+        // The window, enforced here (not just in the composer): refused now rather than queued to bounce.
+        const tag = checkDmWindow(thread.lastInboundAt, req.tag);
+        return { targetId: threadKey, recipientId: psidOf(threadKey) ?? thread.authorExternalId ?? undefined, text, imageUrl, tag };
+      }
+      case "private_reply": {
+        if (thread.kind !== "comment") throw new BadRequestException("Private replies are for comments");
+        // Text only: Meta's private reply takes one text message.
+        if (!text) throw new BadRequestException("Nothing to send");
+        const target = req.messageId ?? threadKey;
+        const comment = (await this.storage.getThreadMissives(thread.id)).find((m) => m.providerMessageId === target);
+        if (!comment) throw new NotFoundException("No such comment in this thread");
+        if (comment.direction !== "inbound") throw new SocialRuleError("Private replies go to someone else's comment, not the Page's own.");
+        const alreadySent = !!(await this.outbox.byKey(`${requireTeamId()}:private_reply:${target}`)) || (target === threadKey && !!thread.privateReplyAt);
+        const notAfter = checkPrivateReply(comment.receivedAt, alreadySent);
+        return { targetId: target, recipientId: thread.authorExternalId ?? undefined, text, notAfter };
+      }
       case "hide":
       case "delete":
       case "like": {
@@ -409,9 +551,18 @@ export class SocialService {
     const thread = row.threadId ? await this.store.socialThread(row.threadId) : null;
     const threadKey = row.threadId ? ((await this.storage.getThread(row.threadId))?.providerThreadId ?? "") : row.payload.targetId;
     try {
+      // A deadline set when it was queued (a private reply's 7 days): a late retry is blocked, not sent.
+      if (row.payload.notAfter && Date.now() >= Date.parse(row.payload.notAfter)) throw new SocialRuleError("Too late: the platform's time limit for this passed before it could go.");
       const adapter = this.adapter(account.platform);
       const ctx = await this.context(account);
-      const result = await adapter.perform(ctx, row, { threadKey, authorExternalId: thread?.authorExternalId ?? null, postId: thread?.postId ?? null });
+      const result = await adapter.perform(ctx, row, {
+        threadKey,
+        authorExternalId: thread?.authorExternalId ?? null,
+        authorName: thread?.authorName ?? null,
+        postId: thread?.postId ?? null,
+        lastInboundAt: thread?.lastInboundAt ?? null,
+        privateReplyAt: thread?.privateReplyAt ?? null,
+      });
       const done = await this.outbox.finish(row, { ok: true, platformId: result.platformId });
       this.wake(requireTeamId(), Date.now() + 60_000);
       await this.afterSent(account, row, thread, threadKey, result.platformId, result.filed);
@@ -435,8 +586,20 @@ export class SocialService {
       else if (row.kind === "delete") await this.store.markRemoved(account.platform, p.targetId);
       else if (row.kind === "like" && row.threadId) await this.store.markLiked(row.threadId, p.targetId);
       else if (row.kind === "private_reply" && row.threadId) await this.store.markPrivateReplied(row.threadId);
-      if (filed) await this.store.file(account, filed, row.createdBy);
-      else if (platformId && (row.kind === "reply" || row.kind === "comment" || row.kind === "dm")) {
+      // Its echo may have come in first (filed with no sender): then only record who sent it.
+      const team = requireTeamId();
+      const echoed = async (platform: SocialPlatform, id: string) => {
+        if (!(await this.storage.getMissive(socialMissiveId(team, platform, id)))) return false;
+        if (row.createdBy) await this.store.setSentBy(platform, id, row.createdBy);
+        return true;
+      };
+      if (filed) {
+        // A private reply files into the person's Messenger thread (the Page's "messenger" account).
+        const into = filed.platform === account.platform ? account : await this.store.accountByExternal(filed.platform, filed.accountExternalId);
+        if (into && !(await echoed(filed.platform, filed.messageId))) await this.store.file(into, filed, row.createdBy);
+      } else if (row.kind === "dm" && !p.text) {
+        // An image alone: its echo files it, with the image copied (an early filing here would skip the copy).
+      } else if (platformId && (row.kind === "reply" || row.kind === "comment" || row.kind === "dm") && !(await echoed(account.platform, platformId))) {
         const now = new Date().toISOString();
         await this.store.file(
           account,
@@ -457,6 +620,7 @@ export class SocialService {
             text: p.text ?? "",
             at: now,
             attachments: [],
+            counterpartId: row.kind === "dm" ? (p.recipientId ?? undefined) : undefined,
           },
           row.createdBy,
         );
@@ -522,7 +686,7 @@ export class SocialService {
       return {
         thread,
         account: account && { id: account.id, platform: account.platform, name: account.displayName, status: account.status, externalId: account.externalId },
-        actions: account ? this.adapters.get(account.platform)?.actions ?? [] : [],
+        actions: account ? await this.actionsFor(account) : [],
         role,
         messages: messages.map(
           (m): SocialMessage => ({ ...m, sentBy: sentBy.get(m.id) ?? null, hidden: thread.hiddenIds.includes(m.providerMessageId), liked: thread.likedIds.includes(m.providerMessageId) }),
