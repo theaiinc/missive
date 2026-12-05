@@ -16,7 +16,7 @@ import { WebhookService } from "../webhook.service";
 import { RuleService } from "../rule.service";
 
 const requireUser = vi.hoisted(() => vi.fn(() => ({ id: "11111111-1111-4111-8111-111111111111", email: "" })));
-vi.mock("../request-context", () => ({ requireUser, currentUser: requireUser }));
+vi.mock("../request-context", () => ({ requireUser, currentUser: requireUser, currentTeamId: () => undefined }));
 
 const ORIGIN = "https://llm.valefront.com";
 const URL_ = `${ORIGIN}/api/missive/worldfirst`;

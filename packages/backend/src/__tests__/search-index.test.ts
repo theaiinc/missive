@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 // Stored values are "mv1.<plain>"; decrypting strips the prefix and is counted.
 const decrypts = vi.hoisted(() => ({ n: 0 }));
 vi.mock("../data-cipher", () => ({
+  scopeForOwner: (owner: string) => `user:${owner}`,
+  scopeForWrite: () => "user:test",
   dataCipher: () => ({
     decrypt: async (_scope: unknown, _aad: string, value: string) => {
       decrypts.n++;

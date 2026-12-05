@@ -91,6 +91,14 @@ export interface Env extends AiEnv {
    */
   META_APP_SECRET?: string;
   META_VERIFY_TOKEN?: string;
+  /** The Meta app's App ID (a var): Facebook Login for connecting Pages, with META_APP_SECRET. */
+  META_APP_ID?: string;
+  /** Optional: the Graph API version calls are pinned to (backend meta-api.ts has the default). */
+  META_GRAPH_VERSION?: string;
+  /** Optional: Argus call tracking for the social platforms (backend social/argus.ts). Off unless all three are set. */
+  ARGUS_URL?: string;
+  ARGUS_CLIENT_ID?: string;
+  ARGUS_CLIENT_SECRET?: string;
 }
 
 /** The backend reads which address a request came in on from this (auth/sites.ts). */
@@ -199,6 +207,13 @@ export class MissiveApi extends Container<Env> {
       GCAL_CLIENT_SECRET: env.GCAL_CLIENT_SECRET ?? "",
       VAPID_PUBLIC_KEY: env.VAPID_PUBLIC_KEY ?? "",
       VAPID_PRIVATE_KEY: env.VAPID_PRIVATE_KEY ?? "",
+      // Social inbox (backend social/): Facebook Login and the Graph API, Argus call tracking.
+      META_APP_ID: env.META_APP_ID ?? "",
+      META_APP_SECRET: env.META_APP_SECRET ?? "",
+      META_GRAPH_VERSION: env.META_GRAPH_VERSION ?? "",
+      ARGUS_URL: env.ARGUS_URL ?? "",
+      ARGUS_CLIENT_ID: env.ARGUS_CLIENT_ID ?? "",
+      ARGUS_CLIENT_SECRET: env.ARGUS_CLIENT_SECRET ?? "",
     };
   }
 }

@@ -1,6 +1,5 @@
-import { isEncryptedText, userScope } from "@theaiinc/missive-core";
-import { dataCipher } from "../data-cipher";
-import { requireUser } from "../request-context";
+import { isEncryptedText } from "@theaiinc/missive-core";
+import { dataCipher, scopeForOwner, scopeForWrite } from "../data-cipher";
 
 /**
  * Mail content columns, stored encrypted for the row's owner (see
@@ -26,14 +25,19 @@ export const ENCRYPTED_COLUMNS = {
   signatures: ["text"],
   // Written encrypted from the start, so the startup backfill skips it (its content is large).
   attachments: ["filename", "content"],
+  // Social threads (migration 040), team-owned and written encrypted from the start.
+  social_threads: ["post_excerpt", "author_name"],
 } as const;
 
 export type EncryptedTable = keyof typeof ENCRYPTED_COLUMNS;
 
-/** Encrypts one value for the current user (the owner of the row being written). */
+/**
+ * Encrypts one value for the owner of the row being written: the current
+ * user, or inside runAsTeam the team (for the tables whose rows go to it).
+ */
 export async function seal(table: EncryptedTable, column: string, value: string | null | undefined): Promise<string | null> {
   if (value == null) return null;
-  return dataCipher().encrypt(userScope(requireUser().id), `${table}.${column}`, value);
+  return dataCipher().encrypt(scopeForWrite(table), `${table}.${column}`, value);
 }
 
 /** Same as seal, for a JSON column: encrypts the JSON text, returns it as a JSON string literal. */
@@ -48,7 +52,7 @@ export async function openRow<T extends Record<string, any>>(table: EncryptedTab
     const value = out[column];
     if (!isEncryptedText(value)) continue;
     if (!row.owner_id) throw new Error(`${table}.${column} is encrypted but the row has no owner`);
-    out[column] = await dataCipher().decrypt(userScope(row.owner_id), `${table}.${column}`, value);
+    out[column] = await dataCipher().decrypt(scopeForOwner(row.owner_id), `${table}.${column}`, value);
   }
   return out as T;
 }

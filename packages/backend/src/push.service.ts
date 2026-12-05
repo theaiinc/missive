@@ -8,6 +8,8 @@ import { openRows, seal } from "./storage/content-crypto";
 import { currentUser, runAsUser } from "./request-context";
 import { safeError } from "./log-safe";
 import { ChatAppsService } from "./chat-apps.service";
+import { TeamsService } from "./social/teams.service";
+import { PLATFORM_NAMES, type SocialPlatform } from "./social/social-types";
 import { chatNotification, mailNotification, PROVIDER_NAMES, type NotificationText } from "./notification-text";
 
 /** Older mail (a first sync, a backlog) is filed quietly. */
@@ -32,6 +34,7 @@ export class PushService {
   constructor(
     private readonly pg: PostgresService,
     private readonly chatApps: ChatAppsService,
+    private readonly teams: TeamsService,
   ) {
     this.enabled = !!(this.publicKey && process.env.VAPID_PRIVATE_KEY);
     if (this.enabled) {
@@ -58,6 +61,49 @@ export class PushService {
     const user = currentUser();
     if (!this.enabled || !user) return;
     void runAsUser(user, () => this.announce(event.payload)).catch((e) => this.log.warn(`Push failed: ${safeError(e)}`));
+  }
+
+  /**
+   * A new comment or message in a team's social inbox: every member of the
+   * team's group hears about it (team rows have no single owner to notify).
+   */
+  @OnEvent("social.received")
+  onSocialReceived(event: { teamId: string; account: { platform: SocialPlatform; name: string }; missive: Missive }) {
+    if (!this.enabled) return;
+    const m = event.missive;
+    if (m.direction !== "inbound" || Date.now() - Date.parse(m.receivedAt) > FRESH_MS) return;
+    const platform = PLATFORM_NAMES[event.account.platform] ?? event.account.platform;
+    const what = m.channel === "social" ? "message" : "comment";
+    const text = m.body.length > 140 ? `${m.body.slice(0, 139)}…` : m.body;
+    void this.toTeam(event.teamId, {
+      title: `${platform} · ${event.account.name}`,
+      body: `${m.from.name ?? `New ${what}`}: ${text || `(${what} with media)`}`,
+      url: `/social?team=${encodeURIComponent(event.teamId)}&thread=${encodeURIComponent(m.threadId)}`,
+      tag: `social:${m.threadId}`,
+    });
+  }
+
+  /** A team's social account stopped accepting Missive's sign-in: its members are told once. */
+  @OnEvent("social.needs_reauth")
+  onSocialNeedsReauth(event: { teamId: string; account: { platform: SocialPlatform; name: string } }) {
+    if (!this.enabled) return;
+    const platform = PLATFORM_NAMES[event.account.platform] ?? event.account.platform;
+    void this.toTeam(event.teamId, {
+      title: `Reconnect ${event.account.name}`,
+      body: `${platform} stopped accepting Missive's sign-in, so its comments and messages aren't arriving. Tap to reconnect.`,
+      url: "/settings#social-accounts",
+      tag: `social-reauth:${event.teamId}:${event.account.name}`,
+    });
+  }
+
+  private async toTeam(teamId: string, notification: NotificationText): Promise<void> {
+    try {
+      for (const member of await this.teams.members(teamId)) {
+        await runAsUser({ id: member.id, email: member.email }, () => this.send(notification)).catch((e) => this.log.warn(`Push failed: ${safeError(e)}`));
+      }
+    } catch (e) {
+      this.log.warn(`Team push failed: ${safeError(e)}`);
+    }
   }
 
   /** A mail account stopped accepting Missive's sign-in (ConnectorStore.markNeedsReauth): say so once. */

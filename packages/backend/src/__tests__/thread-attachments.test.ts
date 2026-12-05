@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 
 // Decrypting needs the row's owner to pick their key; here it just checks it was given one.
 vi.mock("../data-cipher", () => ({
+  scopeForOwner: (owner: string | undefined) => (owner ? `user:${owner}` : undefined),
+  scopeForWrite: () => "user:test",
   dataCipher: () => ({
     decrypt: async (scope: unknown, _aad: string, _value: string) => {
       if (!scope) throw new Error("no key");

@@ -42,7 +42,7 @@ export class EncryptionBackfillService implements OnApplicationBootstrap {
     // encrypted and not-yet-encrypted rows meanwhile.
     void (async () => {
       // attachments has only ever been written encrypted: scanning its content would read every file.
-      for (const table of Object.keys(ENCRYPTED_COLUMNS) as EncryptedTable[]) if (table !== "attachments") await this.content(table);
+      for (const table of Object.keys(ENCRYPTED_COLUMNS) as EncryptedTable[]) if (table !== "attachments" && table !== "social_threads") await this.content(table);
       await this.drafts();
     })().catch((err) => this.log.error(`content backfill stopped: ${safeError(err)}`));
   }

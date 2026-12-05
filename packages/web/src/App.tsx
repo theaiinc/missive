@@ -9,6 +9,7 @@ import { Drafts } from "./pages/Drafts";
 import { Admin } from "./pages/Admin";
 import { Calendar } from "./pages/Calendar";
 import { Chat } from "./pages/Chat";
+import Social from "./pages/Social";
 import { OAuthCallback } from "./pages/OAuthCallback";
 import { ChatProvider } from "./hooks/useChat";
 import { NotificationProvider } from "./hooks/useNotificationContext";
@@ -27,6 +28,7 @@ export function App() {
             <Route path="/search" element={<Search />} />
             <Route path="/chat" element={<Chat />} />
             <Route path="/chat/:id" element={<Chat />} />
+            <Route path="/social" element={<Social />} />
             <Route path="/calendar" element={<Calendar />} />
             <Route path="/rules" element={<Rules />} />
             <Route path="/settings" element={<Settings />} />

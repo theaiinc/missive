@@ -63,6 +63,9 @@ importers:
       '@nestjs/platform-express':
         specifier: ^11.0.0
         version: 11.1.25(@nestjs/common@11.1.26(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@11.1.25)
+      '@theaiinc/argus-sdk':
+        specifier: ^0.6.0
+        version: 0.6.0
       '@theaiinc/missive-core':
         specifier: workspace:*
         version: link:../core
@@ -2054,6 +2057,9 @@ packages:
     resolution: {integrity: sha512-f7/LsY74SVb1ChmOPw1ajOpxii0GSzDAgmWHRci8JUYuuai04rXsSbFobpmB0sP2DdlvMD/B5ZotEn8GOGMRUg==}
     engines: {node: '>= 10'}
     hasBin: true
+
+  '@theaiinc/argus-sdk@0.6.0':
+    resolution: {integrity: sha512-4MPdN09Fjq+5iQIoe1pMzIy79AGZFyqtjaY6Dcdmcd1IglVFNs+x5wwbEDpZMtPgrqlzzsl+hPAM60uOO2zidg==}
 
   '@tiptap/core@2.27.2':
     resolution: {integrity: sha512-ABL1N6eoxzDzC1bYvkMbvyexHacszsKdVPYqhl5GwHLOvpZcv9VE9QaKwDILTyz5voCA0lGcAAXZp+qnXOk5lQ==}
@@ -5918,6 +5924,8 @@ snapshots:
       '@tauri-apps/cli-win32-arm64-msvc': 2.12.3
       '@tauri-apps/cli-win32-ia32-msvc': 2.12.3
       '@tauri-apps/cli-win32-x64-msvc': 2.12.3
+
+  '@theaiinc/argus-sdk@0.6.0': {}
 
   '@tiptap/core@2.27.2(@tiptap/pm@2.27.2)':
     dependencies:
