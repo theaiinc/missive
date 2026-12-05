@@ -38,8 +38,50 @@ export type SocialAccount = {
   webhookExpiresAt: string | null;
   backfilledAt: string | null;
   cursorAt: string | null;
-  state: { quotaDay?: string; quotaUsed?: number; quotaLimit?: number };
+  /** pageId/username: an Instagram account's linked Facebook Page and its handle. */
+  state: { quotaDay?: string; quotaUsed?: number; quotaLimit?: number; pageId?: string; username?: string | null };
 };
+
+/**
+ * Accounts in the order Settings lists them: each Page's accounts together,
+ * with an Instagram account right under the Page it's linked to (`under`
+ * names that Page). An IG account whose Page isn't in the list stays at the top level.
+ */
+export function groupAccounts(accounts: SocialAccount[]): { account: SocialAccount; under: SocialAccount | null }[] {
+  const linked = new Map<string, SocialAccount[]>();
+  const top: SocialAccount[] = [];
+  const pages = new Set(accounts.filter((a) => a.platform === "facebook" || a.platform === "messenger").map((a) => a.externalId));
+  for (const a of accounts) {
+    const pageId = a.platform === "instagram" ? a.state?.pageId : undefined;
+    if (pageId && pages.has(pageId)) linked.set(pageId, [...(linked.get(pageId) ?? []), a]);
+    else top.push(a);
+  }
+  const out: { account: SocialAccount; under: SocialAccount | null }[] = [];
+  for (const a of top) {
+    out.push({ account: a, under: null });
+    const children = linked.get(a.externalId);
+    // After the Page's last account (comments, then Messenger), once.
+    const last = top.filter((b) => b.externalId === a.externalId && (b.platform === "facebook" || b.platform === "messenger")).at(-1);
+    if (children && last === a) for (const c of children) out.push({ account: c, under: a });
+  }
+  return out;
+}
+
+/**
+ * The actions that fit one thread: an account with both kinds of thread
+ * (Instagram) only sends DMs in a DM thread, and does the rest in a comment
+ * thread. The server narrows them the same way; this keeps the UI honest.
+ */
+export function threadActions(actions: SocialActionKind[], kind: "comment" | "dm"): SocialActionKind[] {
+  return kind === "dm" ? actions.filter((a) => a === "dm") : actions.filter((a) => a !== "dm");
+}
+
+/** The longest text a reply may be (characters), where the platform has a limit the server enforces. */
+export function textLimit(platform: SocialPlatform, kind: "reply" | "dm" | "private_reply"): number | undefined {
+  // Instagram DMs are 1000 bytes of UTF-8 (the server counts bytes; accented text fits fewer characters).
+  if (platform === "instagram") return kind === "reply" ? 2200 : 1000;
+  return undefined;
+}
 
 export type SocialThreadSummary = {
   id: string;

@@ -31,6 +31,8 @@ import {
   lastSeenId,
   messagingWindow,
   newClientKey,
+  textLimit,
+  threadActions,
   when,
   windowLabel,
   type OutboxItem,
@@ -246,7 +248,7 @@ function Composer({ teamId, detail, onSent }: { teamId: string; detail: SocialTh
   const t = detail.thread;
   const window_ = messagingWindow(t.kind, t.lastInboundAt);
   const firstInbound = detail.messages.find((m) => m.direction === "inbound");
-  const privateOk = detail.actions.includes("private_reply") && t.kind === "comment" && canPrivateReply(firstInbound?.receivedAt ?? null, t.privateReplyAt);
+  const privateOk = threadActions(detail.actions, t.kind).includes("private_reply") && t.kind === "comment" && canPrivateReply(firstInbound?.receivedAt ?? null, t.privateReplyAt);
   const needsTag = window_.state === "human_agent";
   const blocked = window_.state === "closed" ? "The 7-day reply window is closed; they need to message the account first." : detail.account?.status === "needs_reauth" ? "Reconnect the account in Settings to reply." : null;
   const kind: SocialActionKind = privately ? "private_reply" : t.kind === "dm" ? "dm" : "reply";
@@ -305,6 +307,7 @@ function Composer({ teamId, detail, onSent }: { teamId: string; detail: SocialTh
               }
             }}
             rows={2}
+            maxLength={textLimit(t.platform, kind === "dm" || kind === "private_reply" ? kind : "reply")}
             placeholder={privately ? "Private message…" : t.kind === "dm" ? "Message…" : `Reply as ${detail.account?.name ?? "the account"}…`}
             aria-label="Reply"
             className="min-h-[2.5rem] flex-1 resize-y rounded-md border border-input bg-background px-3 py-2 text-sm"
@@ -345,7 +348,7 @@ function ThreadPane({ teamId, threadId, members }: { teamId: string; threadId: s
   if (isError || !detail) return <div className="p-6 text-sm text-destructive">{error instanceof Error ? error.message : "Couldn't load the thread"}</div>;
 
   const t = detail.thread;
-  const can = (k: SocialActionKind) => detail.actions.includes(k) && ((k !== "hide" && k !== "delete") || detail.role !== "member");
+  const can = (k: SocialActionKind) => threadActions(detail.actions, t.kind).includes(k) && ((k !== "hide" && k !== "delete") || detail.role !== "member");
   const act = (kind: SocialActionKind, extra: Record<string, unknown>) =>
     void post(api(teamId, `/threads/${encodeURIComponent(threadId)}/actions`), { kind, ...extra })
       .then((row) => {

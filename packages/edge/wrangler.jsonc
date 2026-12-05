@@ -19,7 +19,9 @@
   // (src/social.ts): META_APP_SECRET (the Meta app's App Secret) and
   // META_VERIFY_TOKEN (the Verify Token entered in its webhook settings).
   // The API container also gets META_APP_SECRET with META_APP_ID (a var, set once
-  // the Meta app exists) for Facebook Login, and, optionally, ARGUS_URL,
+  // the Meta app exists) for Facebook Login, META_INSTAGRAM ("1", a var, once the
+  // Meta app has the Instagram permissions) to connect Pages' linked Instagram
+  // accounts too, and, optionally, ARGUS_URL,
   // ARGUS_CLIENT_ID and ARGUS_CLIENT_SECRET for Argus call tracking.
   // The organizer and chat assistant run on Workers AI through /internal/ai (src/ai.ts).
   // Deploy: pnpm --filter @theaiinc/missive-edge run deploy (needs Docker).
