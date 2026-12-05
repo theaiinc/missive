@@ -81,4 +81,6 @@ export type OutboxPayload = {
   imageUrl?: string;
   /** ISO time after which it must not go (a private reply: 7 days after the comment). */
   notAfter?: string;
+  /** YouTube delete: the comment is the channel's own (comments.delete); anyone else's is moderated as rejected. */
+  own?: boolean;
 };

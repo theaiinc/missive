@@ -6,6 +6,7 @@ import {
   lastSeenId,
   messagingWindow,
   newClientKey,
+  quotaLabel,
   textLimit,
   threadActions,
   unreadCount,
@@ -131,5 +132,30 @@ describe("Instagram in the UI", () => {
     expect(textLimit("instagram", "private_reply")).toBe(1000);
     expect(textLimit("instagram", "reply")).toBe(2200);
     expect(textLimit("facebook", "reply")).toBeUndefined();
+  });
+});
+
+describe("YouTube in the UI", () => {
+  const yt = (state: SocialAccount["state"]) => ({ platform: "youtube" as const, state });
+
+  it("shows today's quota spend and how full it is", () => {
+    expect(quotaLabel(yt({ quotaDay: "2026-12-05", quotaUsed: 1234, quotaLimit: 10_000 }), NOW)).toEqual({ text: "1,234 of 10,000 quota units today", ratio: 0.1234, exhausted: false });
+    expect(quotaLabel(yt({ quotaDay: "2026-12-05", quotaUsed: 0, quotaLimit: 10_000 }), NOW)).toMatchObject({ ratio: 0, exhausted: false });
+  });
+
+  it("says when the quota is used up, by the count or by Google's quotaExceeded", () => {
+    expect(quotaLabel(yt({ quotaUsed: 10_000, quotaLimit: 10_000 }), NOW)).toMatchObject({ exhausted: true, ratio: 1, text: expect.stringMatching(/used up.*midnight Pacific/) });
+    expect(quotaLabel(yt({ quotaUsed: 300, quotaLimit: 10_000, quotaBlockedUntil: hoursAgo(-3) }), NOW)).toMatchObject({ exhausted: true });
+    expect(quotaLabel(yt({ quotaUsed: 300, quotaLimit: 10_000, quotaBlockedUntil: hoursAgo(3) }), NOW)).toMatchObject({ exhausted: false });
+  });
+
+  it("shows nothing for other platforms, or before the server reports a limit", () => {
+    expect(quotaLabel({ platform: "facebook", state: { quotaUsed: 5, quotaLimit: 10 } }, NOW)).toBeNull();
+    expect(quotaLabel(yt({}), NOW)).toBeNull();
+  });
+
+  it("caps YouTube comments at 10,000 characters and keeps reply, hide and delete on comment threads", () => {
+    expect(textLimit("youtube", "reply")).toBe(10_000);
+    expect(threadActions(["reply", "comment", "hide", "delete"], "comment")).toEqual(["reply", "comment", "hide", "delete"]);
   });
 });

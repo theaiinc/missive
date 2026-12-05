@@ -163,6 +163,31 @@ export class SocialStore {
     await this.pg.query(`UPDATE social_accounts SET state = state || $2::jsonb, updated_at = NOW() WHERE id = $1`, [id, JSON.stringify(patch)]);
   }
 
+  /**
+   * Atomic read-modify-write of an account's state (compare-and-set on the
+   * whole JSONB value, retried on a lost race): the poller and the outbox may
+   * charge the YouTube quota at the same moment, and neither may lose the
+   * other's units. `update` may throw to refuse; nothing is written then.
+   */
+  async updateState(id: string, update: (state: Record<string, unknown>) => Record<string, unknown> | null): Promise<Record<string, unknown>> {
+    for (let attempt = 0; attempt < 20; attempt++) {
+      // A lost race waits a little (jittered) so concurrent writers don't collide again in lockstep.
+      if (attempt) await new Promise((r) => setTimeout(r, Math.random() * 10 * Math.min(attempt, 5)));
+      const { rows } = await this.pg.query(`SELECT state FROM social_accounts WHERE id = $1`, [id]);
+      if (!rows[0]) throw new Error("The account isn't connected any more");
+      const current: Record<string, unknown> = rows[0].state ?? {};
+      const patch = update(current);
+      if (!patch) return current;
+      const next = { ...current, ...patch };
+      const { rows: done } = await this.pg.query(
+        `UPDATE social_accounts SET state = $3::jsonb, updated_at = NOW() WHERE id = $1 AND state = $2::jsonb RETURNING state`,
+        [id, JSON.stringify(current), JSON.stringify(next)],
+      );
+      if (done[0]) return done[0].state ?? next;
+    }
+    throw Object.assign(new Error("The account's state kept changing; try again"), { kind: "transient" });
+  }
+
   async setWebhookExpiry(id: string, subscribedAt: Date | null, expiresAt: Date | null): Promise<void> {
     await this.pg.query(`UPDATE social_accounts SET subscribed_at = $2, webhook_expires_at = $3, updated_at = NOW() WHERE id = $1`, [id, subscribedAt, expiresAt]);
   }

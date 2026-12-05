@@ -32,6 +32,9 @@ import { SocialStore, socialMissiveId, socialThreadId, type SocialAccountRow, ty
 import { PLATFORM_NAMES, type OutboxPayload, type SocialActionKind, type SocialChange, type SocialItem, type SocialPlatform } from "./social-types";
 import { canModerate, TeamsService, type GroupRole } from "./teams.service";
 import type { MetaEntry } from "./social-events";
+import { checkYtText, YouTubeAdapter, type YouTubeCredentials } from "./youtube.adapter";
+import { exchangeGoogleCode, revokeGoogleToken, YOUTUBE_SCOPE, YouTubeApi, youtubeAuthUrl, youtubeOAuthConfig, type GoogleTokens } from "./youtube-api";
+import { quotaToday, type QuotaState } from "./youtube-quota";
 
 /** How far back a newly connected account is read. */
 export const BACKFILL_DAYS = 14;
@@ -81,8 +84,17 @@ export type SocialInbox = {
 
 export type SocialMessage = Missive & { sentBy?: string | null; hidden?: boolean; liked?: boolean };
 
-/** What a pending Facebook Login is waiting for (kept in memory for 15 minutes). */
-type PendingConnect = { userId: string; teamId: string; until: number; pages?: ManagedPage[] };
+/** What a pending Facebook Login or Google sign-in is waiting for (kept in memory for 15 minutes). */
+type PendingConnect = {
+  userId: string;
+  teamId: string;
+  until: number;
+  platform: "meta" | "youtube";
+  pages?: ManagedPage[];
+  /** YouTube: the channels the Google account owns, and the tokens they'll share. */
+  channels?: { id: string; name: string }[];
+  google?: GoogleTokens;
+};
 
 /**
  * The social inbox: accounts connected to a team inbox, the events and polls
@@ -111,6 +123,7 @@ export class SocialService {
     this.register(new FacebookAdapter());
     this.register(new MessengerAdapter());
     this.register(new InstagramAdapter());
+    this.register(new YouTubeAdapter());
   }
 
   /** Adds (or, in tests, replaces) a platform. */
@@ -135,6 +148,7 @@ export class SocialService {
       saveCredentials: async (next) => {
         await this.connectors.save(connector.provider, { ...connector, tokens: next });
       },
+      updateState: (update) => this.store.updateState(account.id, update),
     };
   }
 
@@ -157,7 +171,7 @@ export class SocialService {
       async ({ user }) => {
         this.prunePending();
         const state = randomBytes(18).toString("base64url");
-        this.pending.set(state, { userId: user.id, teamId, until: Date.now() + 15 * 60_000 });
+        this.pending.set(state, { userId: user.id, teamId, until: Date.now() + 15 * 60_000, platform: "meta" });
         return { url: metaLoginUrl(config, state, scopes) };
       },
       { moderate: true },
@@ -173,7 +187,7 @@ export class SocialService {
   async metaCallback(code: string | undefined, state: string | undefined, error?: string): Promise<string> {
     const back = (q: string) => `/settings?${q}#social-accounts`;
     const pending = state ? this.pending.get(state) : undefined;
-    if (!pending || pending.until < Date.now() || pending.userId !== requireUser().id) {
+    if (!pending || pending.platform !== "meta" || pending.until < Date.now() || pending.userId !== requireUser().id) {
       return back("social_error=" + encodeURIComponent("That Facebook sign-in expired. Start it again from Settings."));
     }
     if (!code) {
@@ -314,6 +328,106 @@ export class SocialService {
     return [...fields];
   }
 
+  // ── Connecting a YouTube channel (Google OAuth) ──
+
+  /** Where to send a moderator so they can let Missive answer their channel's comments. */
+  async youtubeAuthorize(teamId: string): Promise<{ url: string }> {
+    const config = youtubeOAuthConfig();
+    if (!config) throw new BadRequestException("YouTube isn't set up on this server (YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET)");
+    return this.teams.asMember(
+      teamId,
+      async ({ user }) => {
+        this.prunePending();
+        const state = randomBytes(18).toString("base64url");
+        this.pending.set(state, { userId: user.id, teamId, until: Date.now() + 15 * 60_000, platform: "youtube" });
+        return { url: youtubeAuthUrl(config, state) };
+      },
+      { moderate: true },
+    );
+  }
+
+  /** How the YouTube sign-in reaches Google (tests replace it). */
+  fetchGoogle: typeof fetch = (input, init) => fetch(input, init);
+
+  /** Google's redirect after the consent screen: trades the code, lists the channels to pick from. Returns where to go next. */
+  async youtubeCallback(code: string | undefined, state: string | undefined, error?: string): Promise<string> {
+    const back = (q: string) => `/settings?${q}#social-accounts`;
+    const fail = (message: string) => {
+      if (state) this.pending.delete(state);
+      return back("social_error=" + encodeURIComponent(message));
+    };
+    const pending = state ? this.pending.get(state) : undefined;
+    if (!pending || pending.platform !== "youtube" || pending.until < Date.now() || pending.userId !== requireUser().id) {
+      return back("social_error=" + encodeURIComponent("That Google sign-in expired. Start it again from Settings."));
+    }
+    if (!code) return fail(error === "access_denied" ? "Google sign-in was cancelled." : "Google didn't send an authorization code.");
+    try {
+      const config = youtubeOAuthConfig();
+      if (!config) return fail("YouTube isn't set up on this server.");
+      const tokens = await exchangeGoogleCode(config, code, this.fetchGoogle);
+      // Google lets people untick a scope on the consent screen: without force-ssl nothing works.
+      if (tokens.scope && !tokens.scope.split(/\s+/).includes(YOUTUBE_SCOPE)) return fail("Missive needs permission to manage your YouTube comments. Connect again and leave that box ticked.");
+      // access_type=offline with prompt=consent always sends one; without it the channel would drop within the hour.
+      if (!tokens.refresh_token) return fail("Google didn't grant offline access. Remove Missive under myaccount.google.com/permissions, then connect again.");
+      // Listing the channel costs a unit that no account's meter has yet (it doesn't exist): uncounted, like Google's own 1.
+      const api = new YouTubeApi(async () => tokens.access_token, { charge: async () => undefined, exhausted: async () => undefined }, this.fetchGoogle);
+      const channels = (await api.myChannels()).map((c) => ({ id: c.id, name: c.snippet?.title || c.snippet?.customUrl || c.id }));
+      if (!channels.length) return fail("That Google account has no YouTube channel. Pick the channel's account (or brand account) when Google asks.");
+      pending.channels = channels;
+      pending.google = tokens;
+      pending.until = Date.now() + 15 * 60_000;
+      return back(`youtube_pick=${encodeURIComponent(state!)}`);
+    } catch (e) {
+      return fail(`YouTube didn't connect: ${safeError(e)}`);
+    }
+  }
+
+  private youtubePending(state: string): PendingConnect & { channels: { id: string; name: string }[]; google: GoogleTokens } {
+    const p = this.pending.get(state);
+    if (!p || p.platform !== "youtube" || !p.channels || !p.google || p.until < Date.now() || p.userId !== requireUser().id) throw new NotFoundException("That Google sign-in expired");
+    return p as PendingConnect & { channels: { id: string; name: string }[]; google: GoogleTokens };
+  }
+
+  /** The channels a finished Google sign-in can connect (names only; tokens never leave the server). */
+  pendingChannels(state: string): { teamId: string; channels: { id: string; name: string }[] } {
+    const p = this.youtubePending(state);
+    return { teamId: p.teamId, channels: p.channels };
+  }
+
+  /** Connects the picked channels to the team inbox: stores their tokens, backfills 14 days. */
+  async connectChannels(state: string, channelIds: string[]): Promise<SocialAccountRow[]> {
+    const p = this.youtubePending(state);
+    const chosen = p.channels.filter((c) => channelIds.includes(c.id));
+    if (!chosen.length) throw new BadRequestException("Pick at least one channel");
+    this.pending.delete(state);
+    return this.teams.asMember(
+      p.teamId,
+      async () => {
+        const team = requireTeamId();
+        const connected: SocialAccountRow[] = [];
+        for (const channel of chosen) {
+          const credentials: YouTubeCredentials = {
+            channelId: channel.id,
+            accessToken: p.google.access_token,
+            refreshToken: p.google.refresh_token!,
+            expiresAt: Date.now() + (p.google.expires_in ?? 3600) * 1000,
+            scope: p.google.scope,
+          };
+          const connector = await this.connectors.save("youtube", { provider: "youtube", label: channel.name, email: channel.id, tokens: credentials, connectedAt: new Date().toISOString() });
+          // No webhook to subscribe: the poller is how comments come in.
+          const account = await this.store.upsertAccount({ platform: "youtube", externalId: channel.id, displayName: channel.name, connectorId: connector.id, subscribedAt: new Date() });
+          await this.outbox.retryBlockedAuth(account.id);
+          this.events.emit("social.account_connected", { teamId: team, platform: "youtube" });
+          void runAsTeam(team, null, () => this.reconcile(account, true)).catch((e) => this.log.warn(`Backfill for social account ${account.id} failed: ${safeError(e)}`));
+          connected.push(account);
+        }
+        this.wake(team);
+        return connected;
+      },
+      { moderate: true },
+    );
+  }
+
   async disconnect(teamId: string, accountId: string): Promise<void> {
     await this.teams.asMember(
       teamId,
@@ -340,6 +454,12 @@ export class SocialService {
         }
         await this.store.removeAccount(account.id);
         const others = (await this.store.accounts()).some((a) => a.connectorId === account.connectorId);
+        if (account.platform === "youtube" && !others) {
+          // Let go of the Google grant too (best effort; Settings can't reach it any more anyway).
+          const creds = (await this.context(account).catch(() => null))?.credentials as Partial<YouTubeCredentials> | undefined;
+          const token = creds?.refreshToken ?? creds?.accessToken;
+          if (token) await revokeGoogleToken(token, this.fetchGoogle).catch((e) => this.log.warn(`Revoking a YouTube grant failed: ${safeError(e)}`));
+        }
         if (account.connectorId && !others) await this.connectors.remove(account.connectorId);
       },
       { moderate: true },
@@ -602,6 +722,12 @@ export class SocialService {
           checkIgText("reply", text);
           return { targetId: threadKey, text };
         }
+        if (account.platform === "youtube") {
+          // So are YouTube's (10,000 characters; each costs 50 quota units).
+          if (!text || imageUrl) throw new BadRequestException("YouTube replies are text only");
+          checkYtText(text);
+          return { targetId: threadKey, text };
+        }
         return { targetId: threadKey, text, imageUrl };
       case "dm": {
         if (thread.kind !== "dm") throw new BadRequestException("That isn't a conversation");
@@ -631,8 +757,11 @@ export class SocialService {
         if (!/^[\w.:-]{1,200}$/.test(target)) throw new BadRequestException("Bad message id");
         // The id must be one of this thread's messages (no acting on another team's objects).
         const messages = await this.storage.getThreadMissives(thread.id);
-        if (!messages.some((m) => m.providerMessageId === target)) throw new NotFoundException("No such message in this thread");
-        return { targetId: target, hidden: req.kind === "hide" ? req.hidden !== false : undefined };
+        const message = messages.find((m) => m.providerMessageId === target);
+        if (!message) throw new NotFoundException("No such message in this thread");
+        // YouTube deletes only the channel's own comments; anyone else's is rejected instead (see YouTubeAdapter).
+        const own = account.platform === "youtube" && req.kind === "delete" ? message.direction === "outbound" : undefined;
+        return { targetId: target, hidden: req.kind === "hide" ? req.hidden !== false : undefined, ...(own !== undefined ? { own } : {}) };
       }
       default:
         throw new BadRequestException("Unsupported action");
@@ -844,7 +973,7 @@ export class SocialService {
         webhookExpiresAt: a.webhookExpiresAt,
         backfilledAt: a.backfilledAt,
         cursorAt: a.cursorAt,
-        state: publicState(a.state),
+        state: publicState(a),
       })),
     );
   }
@@ -895,10 +1024,16 @@ export class SocialService {
 }
 
 /** Account state the web app may see (quota counters, not subscription secrets). */
-function publicState(state: Record<string, unknown>): Record<string, unknown> {
+function publicState(account: SocialAccountRow, now = Date.now()): Record<string, unknown> {
+  const state = account.state;
   const out: Record<string, unknown> = {};
   // pageId/username: an Instagram account's linked Page (Settings shows it under that Page) and handle.
-  for (const k of ["quotaDay", "quotaUsed", "quotaLimit", "pageId", "username"]) if (k in state) out[k] = state[k];
+  for (const k of ["pageId", "username"]) if (k in state) out[k] = state[k];
+  if (account.platform === "youtube") {
+    // Today's spend (a new Pacific day reads 0 before the first call writes it).
+    const q = quotaToday(state as QuotaState, now);
+    Object.assign(out, { quotaDay: q.day, quotaUsed: q.used, quotaLimit: q.limit, quotaBlockedUntil: q.blockedUntil ? new Date(q.blockedUntil).toISOString() : null });
+  }
   return out;
 }
 
