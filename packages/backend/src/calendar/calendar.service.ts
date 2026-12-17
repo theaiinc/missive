@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, Logger, NotFoundException } from "@nestjs/common";
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from "@nestjs/common";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { randomUUID } from "node:crypto";
@@ -7,7 +7,7 @@ import { openRows, seal } from "../storage/content-crypto";
 import { ConnectorStore, type StoredConnector } from "../connector.store";
 import { safeError } from "../log-safe";
 import { expand, instantToWall, isIana, msWall, parseIcs, simpleRrule, span, toIcs, wallMs, type Occurrence, type ParsedEvent, type StoredEvent } from "./ical";
-import { NeedsReconnect, googleCalendars, googleEvents, outlookCalendars, outlookEvents, type ProviderCalendar } from "./providers";
+import { CannotEdit, NeedsReconnect, googleCalendars, googleEvents, moveGoogleEvent, outlookCalendars, outlookEvents, type ProviderCalendar } from "./providers";
 
 export type CalendarSource = "local" | "url" | "gmail" | "outlook";
 export type Calendar = {
@@ -18,6 +18,8 @@ export type EventInput = {
   calendarId: string; summary?: string | null; description?: string | null; location?: string | null;
   start: string; end: string; allDay?: boolean; timeZone?: string | null; repeat?: string | null; repeatUntil?: string | null;
 };
+
+export type EventTime = { start: string; end: string; allDay?: boolean; emailGuests?: boolean };
 
 const COLORS = ["#3b82f6", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6", "#ec4899", "#14b8a6", "#64748b"];
 const MAX_ICS_BYTES = 10 * 1024 * 1024;
@@ -467,6 +469,32 @@ export class CalendarService {
       return { id: rows[0].id };
     }
     await this.write(current.calendarId, [next], false);
+    return { id };
+  }
+
+  /**
+   * Changes when a Google event happens, in Google Calendar itself, and keeps
+   * Missive's copy in step. Start and end as in EventInput (all-day: first and last day).
+   */
+  async moveEvent(id: string, input: EventTime): Promise<{ id: string }> {
+    const [current] = await this.stored(`WHERE e.id = $1`, [id]);
+    if (!current) throw new NotFoundException("No such event");
+    const calendar = await this.get(current.calendarId);
+    if (calendar.source !== "gmail" || !calendar.connectorId) throw new BadRequestException("Only Google events can be moved this way");
+    const { rows } = await this.pg.query(`SELECT * FROM calendars WHERE id = $1`, [calendar.id]);
+    const externalId = (await openRows("calendars", rows))[0]?.external_id as string | undefined;
+    if (!externalId) throw new NotFoundException("No such calendar");
+    // Checks the times, and turns the last day of an all-day event into Google's exclusive end.
+    const wanted = this.toParsed({ calendarId: calendar.id, start: input.start, end: input.end, allDay: input.allDay }, current.uid, current.sequence);
+    const iso = (wall: string) => (wanted.allDay ? wall : `${wall}Z`);
+    try {
+      const token = await this.connectors.getValidGcalToken(calendar.connectorId);
+      const moved = await moveGoogleEvent(token, externalId, current.uid, { start: iso(wanted.startWall), end: iso(wanted.endWall), allDay: wanted.allDay }, input.emailGuests === true);
+      if (moved) await this.write(calendar.id, [moved], false);
+    } catch (e) {
+      if (e instanceof CannotEdit) throw e.needsPermission ? new ForbiddenException({ message: e.message, code: "calendar_edit_not_allowed" }) : new ConflictException(e.message);
+      throw e;
+    }
     return { id };
   }
 

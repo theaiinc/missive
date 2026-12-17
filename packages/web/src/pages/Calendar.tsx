@@ -28,7 +28,10 @@ type Occ = {
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`/api/v1/calendar/${path}`, init);
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) { const d = data as { error?: string; message?: string }; throw new Error(d.error ?? d.message ?? `Request failed (${res.status})`); }
+  if (!res.ok) {
+    const d = data as { error?: string; message?: string; code?: string };
+    throw Object.assign(new Error(d.message ?? d.error ?? `Request failed (${res.status})`), { code: d.code });
+  }
   return data as T;
 }
 const json = (method: string, body: unknown): RequestInit => ({ method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -58,6 +61,18 @@ function occDays(o: Occ): [Date, Date] {
 const timeLabel = (o: Occ) => (o.allDay ? "All day" : new Date(o.start).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }));
 const monthLabel = (d: Date) => d.toLocaleDateString([], { month: "long", year: "numeric" });
 const TZ = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+/** The instant a date and time typed in the editor mean, in this browser's zone. */
+const toIso = (date: string, time: string) => { const [y, mo, d] = date.split("-").map(Number); const [h, mi] = time.split(":").map(Number); return new Date(y!, mo! - 1, d!, h, mi).toISOString(); };
+type When = { date: string; time: string; endDate: string; endTime: string; allDay: boolean };
+/** Moving the start moves the end with it, so the event keeps its length. */
+function moveStart(w: When, date: string, time: string): Partial<When> {
+  if (!date || !time) return { date, time };
+  const length = Date.parse(toIso(w.endDate, w.endTime)) - Date.parse(toIso(w.date, w.time));
+  if (!Number.isFinite(length) || length < 0) return { date, time, endDate: date };
+  const end = new Date(Date.parse(toIso(date, time)) + length);
+  return { date, time, endDate: ymd(end), endTime: hm(end) };
+}
 
 function useNarrow() {
   const [narrow, setNarrow] = useState(() => typeof window !== "undefined" && window.matchMedia("(max-width: 767px)").matches);
@@ -165,7 +180,7 @@ export function Calendar() {
 
       {editing && (
         <EventDialog
-          occ={editing.occ} day={editing.day} calendars={calendars.data ?? []} onClose={() => setEditing(null)}
+          occ={editing.occ} day={editing.day} calendars={calendars.data ?? []} accounts={accounts.data ?? []} onClose={() => setEditing(null)}
           onSaved={() => { setEditing(null); qc.invalidateQueries({ queryKey: ["calendar-events"] }); }}
         />
       )}
@@ -341,7 +356,7 @@ function CalendarList({ calendars, accounts, onChanged, className }: { calendars
       ))}
       <div>
         <div className="px-2 mb-1 text-xs font-semibold uppercase text-muted-foreground">Connected accounts</div>
-        {!accounts.length && <p className="px-2 text-xs text-muted-foreground mb-1">See a Google or Microsoft account's calendars here (read-only).</p>}
+        {!accounts.length && <p className="px-2 text-xs text-muted-foreground mb-1">See a Google or Microsoft account's calendars here.</p>}
         {accounts.map((a) => (
           <div key={a.connectorId} className="mb-2">
             <div className="flex items-center gap-2 px-2 py-1 text-xs">
@@ -391,9 +406,10 @@ const REPEATS = [
 ];
 const selectClass = "flex h-10 w-full rounded-md border border-input bg-background px-3 text-sm";
 
-function EventDialog({ occ, day, calendars, onClose, onSaved }: { occ?: Occ; day?: Date; calendars: Cal[]; onClose: () => void; onSaved: () => void }) {
+function EventDialog({ occ, day, calendars, accounts, onClose, onSaved }: { occ?: Occ; day?: Date; calendars: Cal[]; accounts: Account[]; onClose: () => void; onSaved: () => void }) {
   const cal = occ ? calendars.find((c) => c.id === occ.calendarId) : undefined;
   const readOnly = !!cal?.readOnly;
+  const google = cal?.source === "gmail"; // synced, but its time can be changed
   const own = calendars.filter((c) => !c.readOnly);
   const [editMode, setEditMode] = useState(!occ);
 
@@ -412,9 +428,24 @@ function EventDialog({ occ, day, calendars, onClose, onSaved }: { occ?: Occ; day
   const [f, setF] = useState(init);
   const set = <K extends keyof ReturnType<typeof init>>(k: K, v: ReturnType<typeof init>[K]) => setF((x) => ({ ...x, [k]: v }));
 
+  const [emailGuests, setEmailGuests] = useState(false);
+  const [needsAccess, setNeedsAccess] = useState(false);
+  const start = (date: string, time: string) => setF((x) => ({ ...x, ...moveStart(x, date, time) }));
+  const allowChanges = async () => {
+    const email = accounts.find((a) => a.connectorId === cal?.connectorId)?.email ?? "";
+    const res = await fetch(`/api/v1/connector/gcal/auth?${new URLSearchParams({ edit: "1", email })}`);
+    const data = await res.json().catch(() => ({}));
+    if (data.url) window.location.href = data.url; else toast.error(data.message ?? "Couldn't open Google");
+  };
+
   const save = useMutation({
     mutationFn: () => {
-      const toIso = (date: string, time: string) => { const [y, mo, d] = date.split("-").map(Number); const [h, mi] = time.split(":").map(Number); return new Date(y!, mo! - 1, d!, h, mi).toISOString(); };
+      if (occ && google) {
+        return call(`events/${occ.eventId}/time`, json("PUT", {
+          allDay: f.allDay, emailGuests,
+          start: f.allDay ? f.date : toIso(f.date, f.time), end: f.allDay ? f.endDate : toIso(f.endDate, f.endTime),
+        }));
+      }
       const body = {
         calendarId: f.calendarId, summary: f.summary, description: f.description, location: f.location, allDay: f.allDay, timeZone: TZ,
         start: f.allDay ? f.date : toIso(f.date, f.time), end: f.allDay ? f.endDate : toIso(f.endDate, f.endTime),
@@ -423,7 +454,7 @@ function EventDialog({ occ, day, calendars, onClose, onSaved }: { occ?: Occ; day
       return occ ? call(`events/${occ.eventId}`, json("PUT", body)) : call("events", json("POST", body));
     },
     onSuccess: () => { toast.success(occ ? "Event updated" : "Event added"); onSaved(); },
-    onError: (e) => toast.error((e as Error).message),
+    onError: (e) => ((e as { code?: string }).code === "calendar_edit_not_allowed" ? setNeedsAccess(true) : toast.error((e as Error).message)),
   });
   const remove = useMutation({
     mutationFn: (only: boolean) => call(`events/${occ!.eventId}${only ? `?occurrence=${encodeURIComponent(occ!.occurrence)}` : ""}`, { method: "DELETE" }),
@@ -460,8 +491,11 @@ function EventDialog({ occ, day, calendars, onClose, onSaved }: { occ?: Occ; day
                 </div>
               )}
               {occ.url && <a href={occ.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs text-primary underline"><Link2 className="w-3 h-3" />Open in {cal?.source === "gmail" ? "Google Calendar" : cal?.source === "outlook" ? "Outlook" : "source"}</a>}
-              <p className="text-xs text-muted-foreground">{cal?.name}{readOnly && " · synced, read-only"}</p>
+              <p className="text-xs text-muted-foreground">{cal?.name}{readOnly && (google ? " · synced with Google" : " · synced, read-only")}</p>
             </div>
+            {google && occ.status !== "cancelled" && (
+              <DialogFooter><Button size="sm" onClick={() => setEditMode(true)}>Change time</Button></DialogFooter>
+            )}
             {!readOnly && (
               <DialogFooter className="gap-2 sm:gap-2 flex-wrap">
                 {occ.recurring ? (
@@ -479,17 +513,27 @@ function EventDialog({ occ, day, calendars, onClose, onSaved }: { occ?: Occ; day
         ) : (
           <form onSubmit={(e) => { e.preventDefault(); save.mutate(); }} className="space-y-3">
             <DialogHeader>
-              <DialogTitle>{occ ? "Edit event" : "New event"}</DialogTitle>
-              <DialogDescription>Times are in your time zone ({TZ}).</DialogDescription>
+              <DialogTitle>{google ? "Change time" : occ ? "Edit event" : "New event"}</DialogTitle>
+              <DialogDescription>{google && `${occ?.summary ?? "(No title)"}. If it repeats, only this one moves. `}Times are in your time zone ({TZ}).</DialogDescription>
             </DialogHeader>
-            <Input autoFocus placeholder="Title" value={f.summary} onChange={(e) => set("summary", e.target.value)} />
+            {!google && <Input autoFocus placeholder="Title" value={f.summary} onChange={(e) => set("summary", e.target.value)} />}
             <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f.allDay} onChange={(e) => set("allDay", e.target.checked)} />All day</label>
             <div className="grid grid-cols-2 gap-2">
-              <Input type="date" aria-label="Start date" value={f.date} onChange={(e) => { set("date", e.target.value); if (e.target.value > f.endDate) set("endDate", e.target.value); }} required />
-              {!f.allDay && <Input type="time" aria-label="Start time" value={f.time} onChange={(e) => set("time", e.target.value)} required />}
+              <Input type="date" aria-label="Start date" value={f.date} onChange={(e) => start(e.target.value, f.time)} required />
+              {!f.allDay && <Input type="time" aria-label="Start time" value={f.time} onChange={(e) => start(f.date, e.target.value)} required />}
               <Input type="date" aria-label="End date" value={f.endDate} min={f.date} onChange={(e) => set("endDate", e.target.value)} required />
               {!f.allDay && <Input type="time" aria-label="End time" value={f.endTime} onChange={(e) => set("endTime", e.target.value)} required />}
             </div>
+            {google && !!occ?.attendees.length && (
+              <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={emailGuests} onChange={(e) => setEmailGuests(e.target.checked)} />Email the guests about the new time</label>
+            )}
+            {needsAccess && (
+              <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-400">
+                Missive can only read this Google account so far. Allow it to change events, then try again.
+                <Button type="button" size="sm" variant="outline" className="mt-2 block" onClick={allowChanges}>Allow in Google</Button>
+              </div>
+            )}
+            {!google && <>
             <div className="grid grid-cols-2 gap-2">
               <select className={selectClass} aria-label="Repeat" value={f.repeat} onChange={(e) => set("repeat", e.target.value)}>
                 {REPEATS.map((r) => <option key={r.v} value={r.v}>{r.label}</option>)}
@@ -501,6 +545,7 @@ function EventDialog({ occ, day, calendars, onClose, onSaved }: { occ?: Occ; day
             </select>
             <Input placeholder="Location" value={f.location} onChange={(e) => set("location", e.target.value)} />
             <textarea placeholder="Notes" rows={3} value={f.description} onChange={(e) => set("description", e.target.value)} className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm" />
+            </>}
             <DialogFooter className="gap-2 sm:gap-2">
               <Button type="button" variant="ghost" onClick={occ ? () => setEditMode(false) : onClose}>Cancel</Button>
               <Button type="submit" disabled={save.isPending || !f.calendarId}>{save.isPending && <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />}Save</Button>
