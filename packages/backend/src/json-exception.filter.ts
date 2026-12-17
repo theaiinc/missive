@@ -18,6 +18,7 @@ export class JsonExceptionFilter implements ExceptionFilter {
 
     let status = HttpStatus.INTERNAL_SERVER_ERROR;
     let message = "Internal server error";
+    let code: string | undefined; // for a page that answers one refusal differently from the rest
 
     if (exception instanceof HttpException) {
       status = exception.getStatus();
@@ -26,11 +27,12 @@ export class JsonExceptionFilter implements ExceptionFilter {
         message = res;
       } else if (typeof res === "object" && res !== null) {
         message = (res as any).message ?? message;
+        if (typeof (res as any).code === "string") code = (res as any).code;
       }
     } else if (exception instanceof Error) {
       message = exception.message;
     }
 
-    response.status(status).json({ error: message });
+    response.status(status).json({ error: message, ...(code ? { code } : {}) });
   }
 }
