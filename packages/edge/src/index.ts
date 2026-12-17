@@ -1,7 +1,7 @@
 import { Container } from "@cloudflare/containers";
 // Bundled from source (the Worker has no build step for core); same format as the backend.
 import { DataCipher } from "../../core/src/crypto";
-import { AI_MODEL, WRITING_MODEL, aiUsage, chatCompletions, type AiEnv } from "./ai";
+import { AI_MODEL, WRITING_MODEL, aiUsage, chatCompletions, fileText, type AiEnv } from "./ai";
 import { imageProxy } from "./image-proxy";
 import { STUCK_AFTER_MS, rolloutStep, type RolloutState } from "./rollout";
 
@@ -323,6 +323,7 @@ export default {
     if (url.pathname.startsWith("/internal/ai/")) {
       if (!bearerMatches(request, env.EDGE_SECRET)) return json({ error: "Not allowed" }, 401);
       if (url.pathname === "/internal/ai/v1/chat/completions" && request.method === "POST") return chatCompletions(request, env);
+      if (url.pathname === "/internal/ai/file-text" && request.method === "POST") return fileText(request, env);
       if (url.pathname === "/internal/ai/usage" && request.method === "GET") return aiUsage(env);
     }
     if (url.pathname.startsWith("/internal/")) return json({ error: "Not found" }, 404);

@@ -1,11 +1,14 @@
 import { useState, useRef, useEffect, useCallback } from "react";
-import { MessageCircle, X, Send, Bot, User, Loader2, Check, XCircle, Sparkles } from "lucide-react";
+import { MessageCircle, X, Send, Bot, User, Loader2, Check, XCircle, Sparkles, Paperclip, FileText, AlertCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useChat } from "@/hooks/useChat";
+import { ACCEPT, MAX_FILES, useChatFiles } from "@/hooks/useChatFiles";
 
 interface ChatMessage {
   role: "user" | "assistant";
   content: string;
+  /** Names of the files that went with a question. */
+  files?: string[];
   ruleProposal?: RuleProposal;
   isClarification?: boolean;
 }
@@ -21,6 +24,11 @@ interface RuleProposal {
 
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+
+/** Text from the model or a person. Pictures stay out: loading one could carry what a file or mail says to its address. */
+function Answer({ children }: { children: string }) {
+  return <Markdown disallowedElements={["img"]}>{children}</Markdown>;
+}
 
 function RuleCard({
   proposal,
@@ -101,6 +109,10 @@ export function ChatWidget() {
   const abortRef = useRef<AbortController | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [dragging, setDragging] = useState(false);
+  const { files, add: addFiles, remove: removeFile, reading, ready } = useChatFiles();
+  const busy = streaming || rulePending;
 
   // Auto-scroll to bottom
   useEffect(() => {
@@ -119,54 +131,56 @@ export function ChatWidget() {
   /** Send a message, first checking if it's a rule-creation request */
   const send = useCallback(async () => {
     const text = input.trim();
-    if (!text || streaming || rulePending) return;
+    if (!text || busy || reading) return;
 
     setInput("");
-    setMessages((prev) => [...prev, { role: "user", content: text }]);
+    setMessages((prev) => [...prev, { role: "user", content: text, files: ready.map((f) => f.name) }]);
 
-    // Try the rule-proposal endpoint first
-    setRulePending(true);
-    try {
-      const ruleRes = await fetch("/api/v1/chat/rule-proposal", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: text }),
-      });
+    // Try the rule-proposal endpoint first; a question about files isn't a rule
+    if (!ready.length) {
+      setRulePending(true);
+      try {
+        const ruleRes = await fetch("/api/v1/chat/rule-proposal", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message: text }),
+        });
 
-      if (ruleRes.ok) {
-        const ruleData = await ruleRes.json();
-        const proposal: RuleProposal | null = ruleData.proposal;
+        if (ruleRes.ok) {
+          const ruleData = await ruleRes.json();
+          const proposal: RuleProposal | null = ruleData.proposal;
 
-        if (proposal) {
-          if (proposal.needsClarification) {
-            // AI needs more info — show as a chat message
-            setMessages((prev) => [
-              ...prev,
-              {
-                role: "assistant",
-                content: proposal.clarification ?? "Could you clarify?",
-                isClarification: true,
-              },
-            ]);
-          } else {
-            // Show the rule proposal with approve/reject
-            setMessages((prev) => [
-              ...prev,
-              {
-                role: "assistant",
-                content: ruleData.message ?? "I suggest this rule:",
-                ruleProposal: proposal,
-              },
-            ]);
+          if (proposal) {
+            if (proposal.needsClarification) {
+              // AI needs more info — show as a chat message
+              setMessages((prev) => [
+                ...prev,
+                {
+                  role: "assistant",
+                  content: proposal.clarification ?? "Could you clarify?",
+                  isClarification: true,
+                },
+              ]);
+            } else {
+              // Show the rule proposal with approve/reject
+              setMessages((prev) => [
+                ...prev,
+                {
+                  role: "assistant",
+                  content: ruleData.message ?? "I suggest this rule:",
+                  ruleProposal: proposal,
+                },
+              ]);
+            }
+            setRulePending(false);
+            return;
           }
-          setRulePending(false);
-          return;
         }
+      } catch {
+        // Rule proposal failed — fall through to normal chat
       }
-    } catch {
-      // Rule proposal failed — fall through to normal chat
+      setRulePending(false);
     }
-    setRulePending(false);
 
     // Normal streaming chat
     const controller = new AbortController();
@@ -180,7 +194,7 @@ export function ChatWidget() {
       const res = await fetch("/api/v1/chat/stream", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: text }),
+        body: JSON.stringify({ message: text, ...(ready.length ? { files: ready.map(({ name, text }) => ({ name, text })) } : {}) }),
         signal: controller.signal,
       });
 
@@ -190,7 +204,7 @@ export function ChatWidget() {
           ...prev,
           {
             role: "assistant",
-            content: err.error ?? "Something went wrong. Try again in a moment.",
+            content: err.error ?? err.message ?? "Something went wrong. Try again in a moment.",
           },
         ]);
         setStreaming(false);
@@ -290,7 +304,7 @@ export function ChatWidget() {
       setStreaming(false);
       abortRef.current = null;
     }
-  }, [input, streaming, rulePending]);
+  }, [input, busy, reading, ready]);
 
   /** Approve a rule proposal — create the rule via API, apply to existing messages */
   const approveRule = useCallback(async (proposal: RuleProposal) => {
@@ -458,8 +472,14 @@ export function ChatWidget() {
                     )}
                   >
                     <div className="[&_code]:bg-muted [&_code]:px-1 [&_code]:rounded [&_code]:text-xs">
-                      <Markdown>{msg.content}</Markdown>
+                      <Answer>{msg.content}</Answer>
                     </div>
+                    {!!msg.files?.length && (
+                      <p className="mt-1 flex items-center gap-1 text-[11px] opacity-80">
+                        <Paperclip className="w-3 h-3 shrink-0" />
+                        <span className="break-words min-w-0">{msg.files.join(", ")}</span>
+                      </p>
+                    )}
                   </div>
                   {msg.role === "user" && (
                     <div className="w-6 h-6 rounded-full bg-muted-foreground flex items-center justify-center flex-shrink-0 mt-0.5">
@@ -490,7 +510,7 @@ export function ChatWidget() {
                   {streamContent ? (
                     <>
                       <div className="[&_code]:bg-muted [&_code]:px-1 [&_code]:rounded [&_code]:text-xs">
-                        <Markdown>{streamContent}</Markdown>
+                        <Answer>{streamContent}</Answer>
                       </div>
                       <span className="inline-block w-1.5 h-4 bg-primary/60 ml-0.5 animate-pulse" />
                     </>
@@ -508,21 +528,55 @@ export function ChatWidget() {
           </div>
 
           {/* Input */}
-          <div className="px-3 py-3 border-t border-border">
+          <div
+            className={cn("px-3 py-3 border-t border-border", dragging && "bg-primary/10")}
+            onDragOver={(e) => { if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); setDragging(true); } }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={(e) => { e.preventDefault(); setDragging(false); addFiles(e.dataTransfer.files); }}
+          >
+            {files.length > 0 && (
+              <ul className="mb-2 space-y-1 max-h-28 overflow-y-auto" aria-label="Attached files">
+                {files.map((f) => (
+                  <li key={f.id} className="flex items-center gap-2 rounded-lg border border-border bg-muted/40 pl-2 pr-1 py-1 text-xs">
+                    {f.state === "reading" ? <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" /> : f.state === "failed" ? <AlertCircle className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0" /> : <FileText className="w-3.5 h-3.5 shrink-0" />}
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-medium">{f.name}</span>
+                      {(f.note || f.state === "reading") && <span role="status" className={cn("block", f.state === "failed" ? "text-red-600 dark:text-red-400" : "text-muted-foreground")}>{f.note ?? "Reading…"}</span>}
+                    </span>
+                    <button type="button" onClick={() => removeFile(f.id)} className="p-1 rounded text-muted-foreground hover:text-foreground" aria-label={`Remove ${f.name}`}>
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
             <div className="flex items-center gap-2 bg-background rounded-lg border border-border px-3 py-1.5 focus-within:ring-1 focus-within:ring-primary">
+              <input ref={fileRef} type="file" multiple accept={ACCEPT} className="hidden" aria-hidden="true" tabIndex={-1} onChange={(e) => { addFiles(e.target.files ?? []); e.target.value = ""; }} />
+              <button
+                type="button"
+                onClick={() => fileRef.current?.click()}
+                disabled={busy || files.length >= MAX_FILES}
+                title={files.length >= MAX_FILES ? `${MAX_FILES} files at most` : "Attach PDF, Word, Excel, pictures or text"}
+                aria-label="Attach files"
+                className="flex-shrink-0 w-7 h-7 -ml-1.5 rounded-md flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-accent transition-colors disabled:opacity-30"
+              >
+                <Paperclip className="w-4 h-4" />
+              </button>
               <input
                 ref={inputRef}
                 type="text"
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 onKeyDown={handleKeyDown}
-                placeholder="Ask Missive AI..."
+                onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); addFiles(e.clipboardData.files); } }}
+                placeholder={files.length ? "Ask about the files..." : "Ask Missive AI..."}
                 disabled={streaming || rulePending}
                 className="flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground outline-none disabled:opacity-50"
               />
               <button
                 onClick={send}
-                disabled={!input.trim() || streaming || rulePending}
+                aria-label="Send"
+                disabled={!input.trim() || busy || reading}
                 className="flex-shrink-0 w-7 h-7 rounded-md flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-accent transition-colors disabled:opacity-30"
               >
                 {streaming || rulePending ? (

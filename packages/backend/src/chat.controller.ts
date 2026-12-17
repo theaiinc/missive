@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Controller,
   Get,
   Post,
@@ -8,6 +9,7 @@ import {
 } from "@nestjs/common";
 import { ChatService, type ChatMessage } from "./chat.service";
 import type { Response } from "express";
+import { chatFiles, readChatFile, withFiles } from "./chat-files";
 import { llmInfo } from "./llm";
 
 @Controller("api/v1/chat")
@@ -20,9 +22,16 @@ export class ChatController {
     return llmInfo();
   }
 
+  /** Reads a file for the chat: its text goes back to the browser, which sends it with each question. */
+  @Post("files")
+  file(@Body() body: { name?: unknown; content?: unknown }) {
+    if (typeof body.name !== "string" || typeof body.content !== "string") throw new BadRequestException("Attach a file");
+    return readChatFile(body.name.slice(0, 200), Buffer.from(body.content, "base64"));
+  }
+
   @Post("stream")
   async streamChat(
-    @Body() body: { message: string; search?: string },
+    @Body() body: { message: string; search?: string; files?: unknown },
     @Res() res: Response
   ) {
     if (!body.message?.trim()) {
@@ -30,8 +39,9 @@ export class ChatController {
       return;
     }
 
+    const files = chatFiles(body.files);
     const messages: ChatMessage[] = [
-      { role: "user", content: body.message },
+      { role: "user", content: withFiles(body.message, files) },
     ];
 
     try {
@@ -39,6 +49,7 @@ export class ChatController {
         messages,
         res,
         typeof body.search === "string" ? body.search.slice(0, 500) : undefined,
+        files.length > 0,
       );
     } catch {
       if (!res.headersSent) {
