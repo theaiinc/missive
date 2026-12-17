@@ -85,11 +85,11 @@ export class ConnectorController {
   // ── Google Calendar (a separate connection; see GCAL_SCOPES) ──
 
   @Get("gcal/auth")
-  getGcalAuthUrl(@Req() req: Request): { url: string } {
+  getGcalAuthUrl(@Req() req: Request, @Query("edit") edit?: string, @Query("email") email?: string): { url: string } {
     if (!process.env.GCAL_CLIENT_ID || !process.env.GCAL_CLIENT_SECRET) {
       throw new ServiceUnavailableException("Connecting Google Calendar isn't set up on this server yet.");
     }
-    return { url: this.store.getGcalAuthUrl(siteFor(req).appUrl) };
+    return { url: this.store.getGcalAuthUrl(siteFor(req).appUrl, { edit: edit === "1", email }) };
   }
 
   @Post("gcal/token")

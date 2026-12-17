@@ -1,6 +1,6 @@
 import { BadRequestException, Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, Res } from "@nestjs/common";
 import type { Response } from "express";
-import { CalendarService, type EventInput } from "./calendar.service";
+import { CalendarService, type EventInput, type EventTime } from "./calendar.service";
 
 /** The calendar (pages/Calendar in the web app). Everything is the signed-in person's own (row-level security). */
 @Controller("api/v1/calendar")
@@ -78,6 +78,11 @@ export class CalendarController {
   @Put("events/:id")
   updateEvent(@Param("id") id: string, @Body() body: EventInput) {
     return this.calendar.updateEvent(id, body);
+  }
+
+  @Put("events/:id/time")
+  moveEvent(@Param("id") id: string, @Body() body: EventTime) {
+    return this.calendar.moveEvent(id, body);
   }
 
   @Delete("events/:id")

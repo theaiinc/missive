@@ -3,7 +3,8 @@ import { msWall } from "./ical";
 
 /**
  * Calendars of connected accounts (Google via Gmail's connection, Microsoft
- * via Outlook's), read-only. Each provider hands back occurrences already
+ * via Outlook's). Only a Google event's time can be changed from here, and only
+ * once its owner allows it. Each provider hands back occurrences already
  * expanded for a window, so they're stored as single events in UTC and
  * replaced on every refresh; repeats, exceptions and time zones are the
  * provider's job.
@@ -13,6 +14,13 @@ export type ProviderCalendar = { externalId: string; name: string; color: string
 
 /** The account didn't grant calendar access (connected before Missive asked for it). */
 export class NeedsReconnect extends Error {}
+
+/** Google refused to change an event: access to edit wasn't granted, or this event isn't yours to change. */
+export class CannotEdit extends Error {
+  constructor(message: string, readonly needsPermission: boolean) {
+    super(message);
+  }
+}
 
 export const WINDOW_BACK_DAYS = 90;
 export const WINDOW_AHEAD_DAYS = 365;
@@ -103,6 +111,32 @@ export async function googleEvents(token: string, calendarId: string, now = Date
     if (!pageToken) break;
   }
   return out;
+}
+
+/** The time as Google takes it; the other kind is cleared so a timed event can become all-day and back. */
+export const googleTime = (wallOrIso: string, allDay: boolean) => (allDay ? { date: wallOrIso.slice(0, 10), dateTime: null } : { dateTime: wallOrIso, date: null });
+
+/** Moves one Google event (for a repeating one, only that occurrence) and returns it as Google now has it. */
+export async function moveGoogleEvent(
+  token: string, calendarId: string, eventId: string, time: { start: string; end: string; allDay: boolean }, emailGuests: boolean,
+): Promise<ParsedEvent | null> {
+  const res = await fetch(
+    `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(eventId)}?sendUpdates=${emailGuests ? "all" : "none"}`,
+    {
+      method: "PATCH",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ start: googleTime(time.start, time.allDay), end: googleTime(time.end, time.allDay) }),
+      signal: AbortSignal.timeout(20_000),
+    },
+  );
+  if (res.ok) return fromGoogle((await res.json()) as GEvent);
+  const body = await res.text();
+  if (res.status === 403 && /insufficientPermissions|SCOPE_INSUFFICIENT|insufficient authentication scopes/i.test(body)) {
+    throw new CannotEdit("Allow Missive to change events in this Google account first", true);
+  }
+  if (res.status === 403) throw new CannotEdit("Google doesn't let you change this event. Ask its organizer to move it.", false);
+  if (res.status === 404 || res.status === 410) throw new CannotEdit("This event is no longer in Google Calendar. Sync to refresh.", false);
+  throw new Error(`Google Calendar answered ${res.status}`);
 }
 
 // ── Microsoft Graph ──

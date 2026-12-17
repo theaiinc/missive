@@ -54,7 +54,8 @@
   <p>If you connect a Google account, Missive requests these permissions:</p>
   <ul>
     <li><strong>Gmail</strong> (<code>gmail.modify</code>, <code>gmail.send</code>): to show and search that account's mail in Missive, to keep a message's read or unread state the same in Gmail when you change it in Missive, and to send mail you write from that account. Missive's folders are kept in Missive; it doesn't delete or otherwise change your Gmail mail.</li>
-    <li><strong>Google Calendar</strong> (<code>calendar.readonly</code>): to show that account's calendars and events in Missive's calendar, read-only. Missive never changes your Google Calendar.</li>
+    <li><strong>Google Calendar</strong> (<code>calendar.readonly</code>): to show that account's calendars and events in Missive's calendar. This access is read-only.</li>
+    <li><strong>Changing Google Calendar events</strong> (<code>calendar.events</code>, optional): asked for only if you choose to change an event from Missive. It's used only to save the new time of an event you change yourself, and to have Google email its guests if you tick that. Missive doesn't otherwise create, change or delete anything in your Google Calendar.</li>
     <li><strong>Your email address</strong> (<code>userinfo.email</code>): to know which account you connected.</li>
   </ul>
   <p>Missive's use and transfer of information received from Google APIs adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements. In particular:</p>

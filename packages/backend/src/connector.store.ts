@@ -58,6 +58,8 @@ export const GCAL_SCOPES = [
   "https://www.googleapis.com/auth/userinfo.email",
   "https://www.googleapis.com/auth/calendar.readonly",
 ];
+/** Asked for only when someone chooses to change Google events from Missive. */
+export const GCAL_EDIT_SCOPE = "https://www.googleapis.com/auth/calendar.events";
 
 @Injectable()
 export class ConnectorStore {
@@ -175,12 +177,13 @@ export class ConnectorStore {
     return new google.auth.OAuth2(process.env.GCAL_CLIENT_ID, process.env.GCAL_CLIENT_SECRET, gcalRedirect(appUrl));
   }
 
-  getGcalAuthUrl(appUrl: string): string {
+  getGcalAuthUrl(appUrl: string, opts: { edit?: boolean; email?: string } = {}): string {
     return this.createCalendarOAuthClient(appUrl).generateAuthUrl({
       access_type: "offline",
       prompt: "consent",
       state: "gcal",
-      scope: GCAL_SCOPES,
+      scope: opts.edit ? [...GCAL_SCOPES, GCAL_EDIT_SCOPE] : GCAL_SCOPES,
+      ...(opts.email ? { login_hint: opts.email } : {}),
     });
   }
 
