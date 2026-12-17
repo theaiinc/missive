@@ -142,11 +142,13 @@ export async function chatCompletions(request: Request, env: AiEnv): Promise<Res
         const data = line.trim().startsWith("data:") ? line.trim().slice(5).trim() : "";
         if (!data || data === "[DONE]") continue;
         try {
-          const event = JSON.parse(data) as { response?: string; usage?: Usage };
+          // Older models stream `response`, newer ones OpenAI-style `choices`.
+          const event = JSON.parse(data) as { response?: string; choices?: { delta?: { content?: string | null } }[]; usage?: Usage };
           if (event.usage) usage = event.usage;
-          if (event.response) {
-            answerChars += event.response.length;
-            controller.enqueue(chunk({ content: event.response }));
+          const text = event.choices?.[0]?.delta?.content ?? event.response;
+          if (text) {
+            answerChars += text.length;
+            controller.enqueue(chunk({ content: text }));
           }
         } catch {
           // skip a malformed event
@@ -162,4 +164,52 @@ export async function chatCompletions(request: Request, env: AiEnv): Promise<Res
   return new Response(stream.pipeThrough(reshape), {
     headers: { "content-type": "text/event-stream", "cache-control": "no-cache" },
   });
+}
+
+/** Pictures the model can look at. */
+const PICTURE = /^image\/(png|jpeg|webp)$/;
+const PICTURE_PROMPT =
+  "Write down everything in this picture for someone who can't see it: first all text exactly as written (keep tables as tables), then a short description of what else it shows. Only the contents, no preamble.";
+
+/**
+ * The text of a file someone attached in the AI chat. Documents go through Workers AI's converter (free); a picture is
+ * read by WRITING_MODEL and counts towards the day's allowance. Nothing is stored.
+ */
+export async function fileText(request: Request, env: AiEnv): Promise<Response> {
+  const name = decodeURIComponent(request.headers.get("x-file-name") ?? "file");
+  const type = (request.headers.get("content-type") ?? "").split(";")[0]!.trim();
+  const bytes = await request.arrayBuffer();
+  if (PICTURE.test(type)) {
+    const limit = dailyLimit(env);
+    const spent = await budget(env).spent();
+    if (spent >= limit) return json({ error: "Today's AI allowance is used up; it resets at 00:00 UTC." }, 429);
+    try {
+      const out = (await env.AI.run(WRITING_MODEL as never, {
+        ...MODELS[WRITING_MODEL]!.options,
+        messages: [{ role: "user", content: [{ type: "text", text: PICTURE_PROMPT }, { type: "image_url", image_url: { url: `data:${type};base64,${base64(bytes)}` } }] }],
+        max_tokens: 2_048,
+      } as never)) as Parameters<typeof answerText>[0] & { usage?: Usage };
+      const text = answerText(out);
+      await budget(env).spend(neurons(out.usage, 4_000, text.length, WRITING_MODEL));
+      return json({ text });
+    } catch (e) {
+      console.error("picture not read", e instanceof Error ? e.message : String(e));
+      return json({ error: "The picture couldn't be read." }, 502);
+    }
+  }
+  try {
+    const out = await env.AI.toMarkdown({ name, blob: new Blob([bytes], { type }) });
+    if (out.format === "error") return json({ error: "The file couldn't be read." }, 422);
+    return json({ text: out.data });
+  } catch (e) {
+    console.error("file not read", e instanceof Error ? e.message : String(e));
+    return json({ error: "The file couldn't be read." }, 502);
+  }
+}
+
+function base64(bytes: ArrayBuffer): string {
+  const view = new Uint8Array(bytes);
+  let s = "";
+  for (let i = 0; i < view.length; i += 0x8000) s += String.fromCharCode(...view.subarray(i, i + 0x8000));
+  return btoa(s);
 }

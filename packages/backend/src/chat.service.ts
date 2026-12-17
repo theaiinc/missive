@@ -1,5 +1,6 @@
 import { Injectable, HttpException, HttpStatus } from "@nestjs/common";
 import { llmBaseUrl, llmHeaders, llmModel } from "./llm";
+import { writingModel } from "./writing";
 import { StorageService } from "./storage/storage.service";
 import { RuleService } from "./rule.service";
 import { withoutWebhooks } from "./rule-webhook";
@@ -267,7 +268,7 @@ Only call tools when explicitly requested by the user. When you call a tool, inc
   }
 
   /** Build a dynamic system message with the current app context. */
-  private async buildSystemPrompt(search?: string): Promise<string> {
+  private async buildSystemPrompt(search?: string, tools = true): Promise<string> {
     const parts: string[] = [
       "You are Missive AI, an intelligent communication assistant integrated into the Missive platform. You help users manage their communications — emails, chat messages, tickets, and more. Be concise, helpful, and professional.",
       "",
@@ -383,7 +384,7 @@ Only call tools when explicitly requested by the user. When you call a tool, inc
 
     parts.push("\nRespond helpfully. Use the context above to answer questions about the user's inbox. When asked to summarize or find something, use the information provided. Suggest rules or actions based on what you see in the user's messages.");
 
-    parts.push("\n" + this.getToolDefinitions());
+    if (tools) parts.push("\n" + this.getToolDefinitions());
     return parts.join("\n");
   }
 
@@ -442,20 +443,24 @@ Only call tools when explicitly requested by the user. When you call a tool, inc
     }
   }
 
-  /** Stream a chat completion from LM Studio, writing SSE chunks to `res`. */
+  /**
+   * Stream a chat completion, writing SSE chunks to `res`. A question with files goes to the model with the longer
+   * context, and without tools: what a file says must not be able to move or change mail.
+   */
   async streamChat(
     messages: ChatMessage[],
     res: any,
     search?: string,
+    withFiles = false,
   ): Promise<void> {
-    const systemContent = await this.buildSystemPrompt(search);
+    const systemContent = await this.buildSystemPrompt(search, !withFiles);
     const systemMessage: ChatMessage = {
       role: "system",
       content: systemContent,
     };
 
     const body = JSON.stringify({
-      model: this.model,
+      model: withFiles ? writingModel() : this.model,
       messages: [systemMessage, ...messages],
       stream: true,
       temperature: 0.7,
@@ -530,7 +535,7 @@ Only call tools when explicitly requested by the user. When you call a tool, inc
     }
 
     // After stream completes, process any tool calls in the accumulated content
-    const { cleanedContent, results } = await this.processToolCalls(fullContent);
+    const { cleanedContent, results } = withFiles ? { cleanedContent: fullContent, results: [] } : await this.processToolCalls(fullContent);
 
     // If content was cleaned (tool lines removed), send the cleaned content
     if (cleanedContent !== fullContent) {
