@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CannotEdit, moveGoogleEvent } from "../calendar/providers";
+import { ForbiddenException, NotFoundException, type ArgumentsHost } from "@nestjs/common";
+import { JsonExceptionFilter } from "../json-exception.filter";
 import { ConnectorStore } from "../connector.store";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -41,5 +43,15 @@ describe("moving a Google event", () => {
     const store = new ConnectorStore({} as never);
     expect(store.getGcalAuthUrl("https://m.example")).not.toContain("calendar.events");
     expect(store.getGcalAuthUrl("https://m.example", { edit: true, email: "a@x.com" })).toMatch(/calendar\.events.*login_hint=a%40x\.com|login_hint=a%40x\.com.*calendar\.events/);
+  });
+
+  it("tells the page when to offer Allow in Google", () => {
+    const answered = (e: unknown) => {
+      const json = vi.fn();
+      new JsonExceptionFilter().catch(e, { switchToHttp: () => ({ getResponse: () => ({ status: () => ({ json }) }) }) } as unknown as ArgumentsHost);
+      return json.mock.calls[0]![0];
+    };
+    expect(answered(new ForbiddenException({ message: "Allow first", code: "calendar_edit_not_allowed" }))).toEqual({ error: "Allow first", code: "calendar_edit_not_allowed" });
+    expect(answered(new NotFoundException("No such event"))).toEqual({ error: "No such event" });
   });
 });
