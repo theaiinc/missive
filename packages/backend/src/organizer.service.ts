@@ -73,6 +73,15 @@ export class OrganizerService {
     if (this._isRunning) return 0;
     this._isRunning = true;
     try {
+      // Mail you sent stays in Sent: the organizer only files mail you received.
+      // (A batch of near-identical sales emails reads as spam to the model.)
+      const { rows: unsent } = await this.pg.query(
+        `UPDATE missives SET folder = 'sent', classification = NULL, updated_at = NOW()
+         WHERE direction = 'outbound' AND folder = 'spam' AND filed_by_user_at IS NULL
+         RETURNING id`
+      );
+      if (unsent.length > 0) this.logger.log(`Organizer moved ${unsent.length} sent message(s) back from Spam to Sent`);
+
       // Mail not classified yet. ("other" is a result too: it stays in the inbox,
       // and asking again would only spend the model's allowance on it each run.)
       // ORGANIZER_SINCE (an ISO date) leaves mail from before the organizer
@@ -80,6 +89,7 @@ export class OrganizerService {
       const since = organizerSince();
       const { rows } = await this.pg.query(
         `SELECT ${MISSIVE_LIST_COLUMNS} FROM missives WHERE channel = 'email'
+         AND direction <> 'outbound'
          AND filed_by_user_at IS NULL AND ruled_at IS NULL
          AND (classification IS NULL OR classification = '')
          AND ($2::timestamptz IS NULL OR received_at >= $2::timestamptz)
@@ -390,7 +400,7 @@ IDX2|other|inbox|a colleague asking for a review`;
       await this.pg.query("UPDATE missives SET ruled_at = NOW() WHERE id = $1", [missiveId]);
     } else if (targetFolder && targetFolder !== "inbox") {
       await this.pg.query(
-        "UPDATE missives SET folder = $1, updated_at = NOW() WHERE id = $2",
+        "UPDATE missives SET folder = $1, updated_at = NOW() WHERE id = $2 AND direction <> 'outbound'",
         [targetFolder, missiveId]
       );
       await this.pg.query(

@@ -43,3 +43,16 @@ describe("where a labelled message goes", () => {
     expect(folderFor("support", "complaints")).toBe("complaints");
   });
 });
+
+describe("mail you sent", () => {
+  it("is never filed by the organizer, and sent mail it put in Spam goes back to Sent", async () => {
+    const { OrganizerService } = await import("../organizer.service");
+    const sql: string[] = [];
+    const pg = { query: async (q: string) => { sql.push(q.replace(/\s+/g, " ")); return { rows: [] }; } };
+    const organizer = new OrganizerService({} as any, pg as any, { emit() {} } as any, { ruledFolder: async () => () => false } as any);
+    await organizer.processNewMissives(5);
+    expect(sql[0]).toContain("UPDATE missives SET folder = 'sent', classification = NULL");
+    expect(sql[0]).toContain("WHERE direction = 'outbound' AND folder = 'spam' AND filed_by_user_at IS NULL");
+    expect(sql[1]).toContain("AND direction <> 'outbound'");
+  });
+});
