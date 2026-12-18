@@ -45,11 +45,13 @@ import { DraftsController } from "./drafts.controller";
 import { DraftsService } from "./drafts.service";
 import { ChatAppsController, ChatHooksController } from "./chat-apps.controller";
 import { ChatAppsService } from "./chat-apps.service";
+import { SocialEventsController } from "./social/social-events.controller";
+import { SocialEventsService } from "./social/social-events";
 
 @Module({
   imports: [EventEmitterModule.forRoot(), StorageModule],
-  controllers: [AuthController, MailboxController, ReplyController, InviteController, AdminController, MissiveController, ConnectorController, FolderController, ChatController, RuleController, DigestController, SystemEventController, CalendarController, PushController, ApiTokensController, ApiTokenGrantController, SignatureController, ImagesController, AttachmentsController, ClientErrorsController, DraftsController, ChatAppsController, ChatHooksController],
-  providers: [UsersService, GroupsService, AdminAccess, MailboxService, MissiveService, SearchService, ChatService, RuleService, WebhookService, BillFeedService, SyncService, ImapSyncService, SyncScheduler, ConnectorStore, OrganizerService, SystemEventService, EncryptionBackfillService, CalendarService, PushService, ApiTokensService, GmailSendService, ReplyService, SignatureService, ImagesService, DraftsService, ChatAppsService],
+  controllers: [AuthController, MailboxController, ReplyController, InviteController, AdminController, MissiveController, ConnectorController, FolderController, ChatController, RuleController, DigestController, SystemEventController, CalendarController, PushController, ApiTokensController, ApiTokenGrantController, SignatureController, ImagesController, AttachmentsController, ClientErrorsController, DraftsController, ChatAppsController, ChatHooksController, SocialEventsController],
+  providers: [UsersService, GroupsService, AdminAccess, MailboxService, MissiveService, SearchService, ChatService, RuleService, WebhookService, BillFeedService, SyncService, ImapSyncService, SyncScheduler, ConnectorStore, OrganizerService, SystemEventService, EncryptionBackfillService, CalendarService, PushService, ApiTokensService, GmailSendService, ReplyService, SignatureService, ImagesService, DraftsService, ChatAppsService, SocialEventsService],
   exports: [MissiveService, SearchService, ChatService, RuleService, WebhookService, SyncService, ImapSyncService, ConnectorStore, OrganizerService, SystemEventService],
 })
 export class AppModule implements NestModule {
