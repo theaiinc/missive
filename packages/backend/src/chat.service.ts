@@ -9,7 +9,7 @@ import { DraftsService } from "./drafts.service";
 import { GroupsService } from "./groups.service";
 import { GmailSendService } from "./gmail-send.service";
 import { requireUser } from "./request-context";
-import { type ChatTable, draftsFromTable, textToHtml } from "./chat-table";
+import { type ChatTable, draftsFromTable, textToHtml, textWithLinks } from "./chat-table";
 
 /** A spreadsheet attached to a question that asks for drafts. */
 export interface DraftSource {
@@ -323,7 +323,7 @@ ${sources.map((s) => `File ${s.file} (${s.name.replace(/[\r\n]/g, " ")}): ${s.ta
     for (const d of made.drafts) {
       await this.drafts.upsert({
         mailbox: sender.address,
-        payload: { from: sender.address, ...(sender.name ? { fromName: sender.name } : {}), to: d.to, subject: d.subject, html: textToHtml(d.text), text: d.text },
+        payload: { from: sender.address, ...(sender.name ? { fromName: sender.name } : {}), to: d.to, subject: d.subject, html: textToHtml(d.text), text: textWithLinks(d.text) },
       });
     }
     const n = made.drafts.length;
