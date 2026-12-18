@@ -228,12 +228,15 @@ export function ChatWidget() {
       let toolCleanedContent: string | null = null;
       let toolResults: any[] = [];
 
+      // An event can arrive split over two reads: keep the unfinished line for the next one.
+      let pending = "";
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
 
-        const chunk = decoder.decode(value, { stream: true });
-        const lines = chunk.split("\n");
+        pending += decoder.decode(value, { stream: true });
+        const lines = pending.split("\n");
+        pending = lines.pop() ?? "";
 
         for (const line of lines) {
           const trimmed = line.trim();
@@ -246,7 +249,7 @@ export function ChatWidget() {
               fullContent += parsed.content;
               setStreamContent(fullContent);
             }
-            if (parsed.toolCleaned) {
+            if (typeof parsed.toolCleaned === "string") {
               // Backend cleaned out tool call lines — use this instead
               toolCleanedContent = parsed.toolCleaned;
               setStreamContent(toolCleanedContent ?? "");
@@ -270,11 +273,7 @@ export function ChatWidget() {
       // Append tool result messages
       let finalDisplay = finalContent;
       for (const tr of toolResults) {
-        if (tr.success) {
-          finalDisplay += `\n\n✅ ${tr.message}`;
-        } else {
-          finalDisplay += `\n\n❌ ${tr.message}`;
-        }
+        finalDisplay += `${finalDisplay ? "\n\n" : ""}${tr.success ? "✅" : "❌"} ${tr.message}`;
       }
 
       setMessages((prev) => [

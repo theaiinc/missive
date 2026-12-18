@@ -355,6 +355,8 @@ ${sources.map((s) => `File ${s.file} (${s.name.replace(/[\r\n]/g, " ")}): ${s.ta
       // Remove the TOOL_CALL line from the visible content
       cleanedContent = cleanedContent.replace(match[0]!, "").trim();
     }
+    // The model tends to announce drafts as done before they are: say only what the tool did.
+    if (drafts && results.some((r) => r.name === "createDrafts")) cleanedContent = "";
 
     return { cleanedContent, results };
   }
