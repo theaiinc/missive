@@ -100,7 +100,7 @@ describe("the chat saving drafts", () => {
   it("saves every row as a draft from the address asked for, and sends nothing", async () => {
     const { chat, saved } = service();
     const out = await call(chat, 'Saving them now.\nTOOL_CALL:createDrafts({"file": 1, "from": "Nhi.Yen@mail.bugmole.com", "to": "email", "subject": "email_draft", "body": "email_draft"})');
-    expect(out.cleanedContent).toBe("Saving them now.");
+    expect(out.cleanedContent).toBe(""); // only what the tool did is shown, not the model's announcement
     expect(out.results[0]).toMatchObject({ success: true, message: expect.stringContaining("Saved 2 drafts from nhi.yen@mail.bugmole.com") });
     expect(out.results[0].message).toContain("1 row without an address or message was left out");
     expect(saved[0]).toEqual({
