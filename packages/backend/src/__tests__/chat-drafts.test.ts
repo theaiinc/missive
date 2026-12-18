@@ -128,6 +128,16 @@ describe("the chat saving drafts", () => {
     expect(saved).toHaveLength(0);
   });
 
+  it("offers only the addresses Compose can send from", async () => {
+    const { chat } = service();
+    (chat as any).groups.addressesOf.mockResolvedValue([
+      { address: "nhi.yen@mail.bugmole.com", kind: "group", role: "owner" },
+      { address: "hello@bugmole.com", kind: "group", role: "member" },
+    ]);
+    const text = await runAsUser(user, () => (chat as any).draftToolDefinition(sources));
+    expect(text).toContain("It must be one of theirs: nhi.yen@mail.bugmole.com.");
+  });
+
   it("tells the model the columns and the addresses it may use", async () => {
     const { chat } = service();
     const text = await runAsUser(user, () => (chat as any).draftToolDefinition(sources));
