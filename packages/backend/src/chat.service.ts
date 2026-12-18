@@ -10,6 +10,7 @@ import { GroupsService } from "./groups.service";
 import { GmailSendService } from "./gmail-send.service";
 import { requireUser } from "./request-context";
 import { type ChatTable, draftsFromTable, textToHtml, textWithLinks } from "./chat-table";
+import { type DraftEdit, editHtml, editText, safeLink } from "./draft-edit";
 
 /** A spreadsheet attached to a question that asks for drafts. */
 export interface DraftSource {
@@ -125,6 +126,10 @@ Available tools:
 
 8. setThreadProjects — Set the project(s) for all messages in a thread.
    Parameters: { "threadId": string, "projects": string[] }
+
+9. editDrafts — Change all the user's saved drafts at once: make some text in them a link, or replace some text. Use this for any request to change, fix or add something in their drafts ("in all drafts, link 'Book a call HERE' to https://…"). Never make a rule for it.
+   Parameters: { "find": string, "link": string } to make every "find" a link to "link", or { "find": string, "replace": string } to replace it. "find" is the exact words in the drafts.
+   Example: TOOL_CALL:editDrafts({"find": "Book a call HERE", "link": "https://calendly.com/example/30min"})
 
 Only call tools when explicitly requested by the user. When you call a tool, include both your explanation AND the TOOL_CALL line in your response.`;
   }
@@ -265,9 +270,52 @@ Only call tools when explicitly requested by the user. When you call a tool, inc
           return { name: toolName, success: false, message: err.message ?? "Failed to set projects." };
         }
       }
+      case "editDrafts":
+        return this.editDrafts(args);
       default:
         return { name: toolName, success: false, message: `Unknown tool: ${toolName}` };
     }
+  }
+
+  /** Edits every one of the person's own drafts (link or replace text); says which drafts changed. */
+  private async editDrafts(args: any): Promise<ToolResult> {
+    const name = "editDrafts";
+    if (!this.drafts) return { name, success: false, message: "Drafts can't be changed here." };
+    const find = typeof args?.find === "string" ? args.find.trim() : "";
+    if (!find || find.length > 500) return { name, success: false, message: "Say which words in the drafts to change." };
+    let edit: DraftEdit;
+    if (typeof args?.link === "string") {
+      const link = safeLink(args.link);
+      if (!link) return { name, success: false, message: `"${args.link}" isn't a web address, so no drafts were changed.` };
+      edit = { find, link };
+    } else if (typeof args?.replace === "string") {
+      edit = { find, replace: args.replace };
+    } else {
+      return { name, success: false, message: "Say whether to link those words or what to replace them with." };
+    }
+    const drafts = await this.drafts.list();
+    const changed: string[] = [];
+    let places = 0;
+    for (const d of drafts) {
+      const html = typeof d.payload.html === "string" ? d.payload.html : "";
+      const out = editHtml(html, edit);
+      if (!out.count) continue;
+      const text = typeof d.payload.text === "string" ? editText(d.payload.text, edit) : d.payload.text;
+      await this.drafts.upsert({ id: d.id, mailbox: d.mailbox, payload: { ...d.payload, html: out.html, ...(text !== undefined ? { text } : {}) } });
+      changed.push(String(d.payload.subject || "(no subject)"));
+      places += out.count;
+    }
+    if (!changed.length) {
+      return { name, success: false, message: `None of your ${drafts.length} draft${drafts.length === 1 ? "" : "s"} has the words "${find}", so nothing was changed.` };
+    }
+    const what = edit.link !== undefined ? `Linked "${find}" to ${edit.link}` : `Replaced "${find}" with "${edit.replace}"`;
+    const list = changed.slice(0, 5).map((s) => `"${s}"`).join(", ") + (changed.length > 5 ? ` and ${changed.length - 5} more` : "");
+    const rest = drafts.length - changed.length;
+    return {
+      name,
+      success: true,
+      message: `${what} in ${changed.length} draft${changed.length === 1 ? "" : "s"} (${places} place${places === 1 ? "" : "s"}): ${list}.${rest ? ` ${rest} draft${rest === 1 ? " doesn't" : "s don't"} have those words and ${rest === 1 ? "wasn't" : "weren't"} changed.` : ""} Nothing was sent.`,
+    };
   }
 
   /** Addresses the signed-in person may send drafts from: their mailboxes, groups they own or moderate, and connected Gmail. */
@@ -709,7 +757,7 @@ ${sources.map((s) => `File ${s.file} (${s.name.replace(/[\r\n]/g, " ")}): ${s.ta
   }> {
     const systemPrompt = `You are Missive AI's rule-builder. Your job is to detect whether the user wants to create a rule for organizing their inbox.
 
-If the user's message is NOT about creating a rule (e.g. "hello", "how are you", "summarize this", or any general chat), respond with:
+If the user's message is NOT about creating a rule (e.g. "hello", "how are you", "summarize this", any general chat, or a request to write, edit or change drafts or emails), respond with:
 {"proposal": null, "message": ""}
 
 If the user IS asking to create a rule, respond with ONLY valid JSON:
@@ -737,6 +785,8 @@ RULES:
 - Keep rules simple — at most 2-3 conditions and 1-2 actions.
 - Only output the JSON object, nothing else.`;
 
+    // Changing drafts is never a rule: the chat edits them (editDrafts).
+    if (asksForDrafts(userMessage)) return { proposal: null, message: "" };
     const raw = await this.chat([
       { role: "system", content: systemPrompt },
       { role: "user", content: userMessage },

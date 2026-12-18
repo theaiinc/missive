@@ -11,6 +11,8 @@ interface ChatMessage {
   files?: string[];
   ruleProposal?: RuleProposal;
   isClarification?: boolean;
+  /** A rule just created: offer to run the rules on mail already here (never done without asking). */
+  applyExisting?: "offer" | "running" | "done";
 }
 
 interface RuleProposal {
@@ -307,7 +309,17 @@ export function ChatWidget() {
     }
   }, [input, busy, reading, ready, files.length, clearFiles]);
 
-  /** Approve a rule proposal — create the rule via API, apply to existing messages */
+  /** Runs the rules on mail already in the mailbox, once the person asks. */
+  const applyToExisting = useCallback(async (index: number) => {
+    const mark = (state: ChatMessage["applyExisting"], note?: string) =>
+      setMessages((prev) => prev.map((m, i) => (i === index ? { ...m, applyExisting: state, ...(note ? { content: `${m.content}\n\n${note}` } : {}) } : m)));
+    mark("running");
+    const res = await fetch("/api/v1/rules/evaluate-all", { method: "POST" }).catch(() => null);
+    const body = res?.ok ? await res.json().catch(() => null) : null;
+    mark(res?.ok ? "done" : "offer", res?.ok ? `Your rules ran on ${body?.total ?? "your"} existing messages; ${body?.applied ?? 0} changed.` : "That didn't work. Try again in a moment.");
+  }, []);
+
+  /** Approve a rule proposal: create the rule, for new mail. */
   const approveRule = useCallback(async (proposal: RuleProposal) => {
     try {
       const res = await fetch("/api/v1/rules", {
@@ -335,14 +347,13 @@ export function ChatWidget() {
 
       const rule = await res.json();
 
-      // Also apply the rule to existing inbox messages immediately
-      fetch("/api/v1/rules/evaluate-all", { method: "POST" }).catch(() => {});
-
+      // New mail only: running it on the mail already here changes that mail, so it waits for the button below.
       setMessages((prev) => [
         ...prev,
         {
           role: "assistant",
-          content: `✅ Rule **"${rule.name}"** has been created and activated. It will run automatically on new messages and I've triggered it on your existing inbox.`,
+          content: `✅ Rule **"${rule.name}"** is on. It runs on new messages. You can turn it off or change it on the Rules page.`,
+          applyExisting: "offer",
         },
       ]);
     } catch {
@@ -488,6 +499,19 @@ export function ChatWidget() {
                     </div>
                   )}
                 </div>
+
+                {msg.applyExisting && msg.applyExisting !== "done" && (
+                  <div className="ml-9">
+                    <button
+                      type="button"
+                      onClick={() => applyToExisting(i)}
+                      disabled={msg.applyExisting === "running"}
+                      className="text-xs rounded-lg border border-border px-2.5 py-1 hover:bg-accent disabled:opacity-50"
+                    >
+                      {msg.applyExisting === "running" ? "Applying…" : "Also apply my rules to existing mail"}
+                    </button>
+                  </div>
+                )}
 
                 {/* Rule proposal card */}
                 {msg.ruleProposal && (
