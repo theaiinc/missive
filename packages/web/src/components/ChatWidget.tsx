@@ -111,7 +111,7 @@ export function ChatWidget() {
   const inputRef = useRef<HTMLInputElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
-  const { files, add: addFiles, remove: removeFile, reading, ready } = useChatFiles();
+  const { files, add: addFiles, remove: removeFile, clear: clearFiles, reading, ready } = useChatFiles();
   const busy = streaming || rulePending;
 
   // Auto-scroll to bottom
@@ -135,6 +135,8 @@ export function ChatWidget() {
 
     setInput("");
     setMessages((prev) => [...prev, { role: "user", content: text, files: ready.map((f) => f.name) }]);
+    // The files went with this question: the box is empty again, as in any chat.
+    if (files.length) clearFiles();
 
     // Try the rule-proposal endpoint first; a question about files isn't a rule
     if (!ready.length) {
@@ -194,7 +196,7 @@ export function ChatWidget() {
       const res = await fetch("/api/v1/chat/stream", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: text, ...(ready.length ? { files: ready.map(({ name, text }) => ({ name, text })) } : {}) }),
+        body: JSON.stringify({ message: text, ...(ready.length ? { files: ready.map(({ name, text, table }) => ({ name, text, ...(table ? { table } : {}) })) } : {}) }),
         signal: controller.signal,
       });
 
@@ -304,7 +306,7 @@ export function ChatWidget() {
       setStreaming(false);
       abortRef.current = null;
     }
-  }, [input, busy, reading, ready]);
+  }, [input, busy, reading, ready, files.length, clearFiles]);
 
   /** Approve a rule proposal — create the rule via API, apply to existing messages */
   const approveRule = useCallback(async (proposal: RuleProposal) => {
