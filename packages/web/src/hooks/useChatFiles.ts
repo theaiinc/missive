@@ -6,7 +6,10 @@ const MAX_FILE_BYTES = 10 * 1024 * 1024;
 export const ACCEPT =
   ".pdf,.docx,.xlsx,.xls,.ods,.odt,.html,.htm,.png,.jpg,.jpeg,.webp,.txt,.md,.csv,.tsv,.json,.xml,.yaml,.yml,.log,.ics,.eml,.srt,.vtt,.sql,.css,.js,.jsx,.ts,.tsx,.py,.rb,.go,.rs,.java,.kt,.swift,.c,.h,.cpp,.cs,.php,.sh,.toml,.ini";
 
-export type ChatFile = { id: number; name: string; state: "reading" | "ready" | "failed"; text?: string; note?: string };
+/** A spreadsheet's rows, which the AI can make a draft from each of. */
+export type ChatTable = { columns: string[]; rows: string[][] };
+
+export type ChatFile = { id: number; name: string; state: "reading" | "ready" | "failed"; text?: string; table?: ChatTable; note?: string };
 
 function toBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -18,8 +21,8 @@ function toBase64(file: File): Promise<string> {
 }
 
 /**
- * Files attached in the AI chat. Each is read once into text, which stays in this page and goes with every question
- * until the file is removed.
+ * Files attached in the AI chat. Each is read once into text, which stays in this page and goes with the next
+ * question; sending it clears them, as in any chat.
  */
 export function useChatFiles() {
   const [files, setFiles] = useState<ChatFile[]>([]);
@@ -45,7 +48,13 @@ export function useChatFiles() {
         });
         const body = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(body.message ?? body.error ?? "The file couldn't be read.");
-        result = { state: "ready", text: body.text, note: body.truncated ? "Only the first part is used: it's long." : undefined };
+        const rows = body.table?.rows?.length;
+        result = {
+          state: "ready",
+          text: body.text,
+          table: body.table,
+          note: rows ? `${rows} row${rows === 1 ? "" : "s"}` + (body.truncated ? "; the AI reads the first part, drafts use every row" : "") : body.truncated ? "Only the first part is used: it's long." : undefined,
+        };
       } catch (e) {
         result = { state: "failed", note: e instanceof Error ? e.message : "The file couldn't be read." };
       }
@@ -54,5 +63,6 @@ export function useChatFiles() {
   }, []);
 
   const remove = useCallback((id: number) => setFiles((prev) => prev.filter((f) => f.id !== id)), []);
-  return { files, add, remove, reading: files.some((f) => f.state === "reading"), ready: files.filter((f) => f.state === "ready") };
+  const clear = useCallback(() => setFiles([]), []);
+  return { files, add, remove, clear, reading: files.some((f) => f.state === "reading"), ready: files.filter((f) => f.state === "ready") };
 }

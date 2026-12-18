@@ -7,7 +7,7 @@ import {
   Res,
   HttpStatus,
 } from "@nestjs/common";
-import { ChatService, type ChatMessage } from "./chat.service";
+import { ChatService, asksForDrafts, type ChatMessage, type DraftRequest } from "./chat.service";
 import type { Response } from "express";
 import { chatFiles, readChatFile, withFiles } from "./chat-files";
 import { llmInfo } from "./llm";
@@ -40,6 +40,9 @@ export class ChatController {
     }
 
     const files = chatFiles(body.files);
+    const drafts: DraftRequest | undefined = asksForDrafts(body.message)
+      ? { question: body.message, sources: files.flatMap((f, i) => (f.table ? [{ file: i + 1, name: f.name, table: f.table }] : [])) }
+      : undefined;
     const messages: ChatMessage[] = [
       { role: "user", content: withFiles(body.message, files) },
     ];
@@ -50,6 +53,7 @@ export class ChatController {
         res,
         typeof body.search === "string" ? body.search.slice(0, 500) : undefined,
         files.length > 0,
+        drafts,
       );
     } catch {
       if (!res.headersSent) {
