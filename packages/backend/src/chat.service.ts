@@ -270,10 +270,11 @@ Only call tools when explicitly requested by the user. When you call a tool, inc
     }
   }
 
-  /** Addresses the signed-in person may save drafts from: their mailboxes, groups and connected Gmail. */
+  /** Addresses the signed-in person may send drafts from: their mailboxes, groups they own or moderate, and connected Gmail. */
   private async draftAddresses(): Promise<{ address: string; name?: string }[]> {
     const user = requireUser();
-    const own = (await this.groups?.addressesOf(user.id)) ?? [];
+    // As Compose offers them: a group's plain members can't send as it (useSenders in the web app).
+    const own = ((await this.groups?.addressesOf(user.id)) ?? []).filter((m) => m.kind !== "group" || m.role !== "member");
     const gmail = (await this.connectors.listAll()).filter((a) => a.provider === "gmail" && a.status !== "needs_reauth");
     const seen = new Set<string>();
     return [...own.map((m) => ({ address: m.address.toLowerCase(), name: m.displayName })), ...gmail.map((a) => ({ address: a.email.toLowerCase(), name: undefined }))]
