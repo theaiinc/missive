@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { strToU8, zipSync } from "fflate";
-import { checkTable, draftsFromTable, parseDelimited, readTable, splitSubject, textToHtml } from "../chat-table";
+import { checkTable, draftsFromTable, parseDelimited, readTable, splitSubject, textToHtml, textWithLinks } from "../chat-table";
 import { ChatService, asksForDrafts } from "../chat.service";
 import { chatFiles, readChatFile, withFiles } from "../chat-files";
 import { runAsUser } from "../request-context";
@@ -80,6 +80,37 @@ describe("drafts from a spreadsheet", () => {
     expect(asksForDrafts("Create email drafts using the attached file.")).toBe(true);
     expect(asksForDrafts("tạo thư nháp cho từng dòng")).toBe(true);
     expect(asksForDrafts("summarize this file")).toBe(false);
+  });
+});
+
+describe("links in a spreadsheet's drafts", () => {
+  const links = readTable("links.xlsx", readFileSync(join(__dirname, "fixtures/links.xlsx")))!;
+
+  it("keeps a cell's Excel hyperlink, which lives apart from its text", () => {
+    expect(links.rows[2]![2]).toBe("[Visit site](https://celllink.example/page)");
+    expect(links.rows[2]![3]).toBe("Subject: Cell link\n\nHi,\nWhole cell is a link.\nhttps://bodylink.example/");
+  });
+
+  it("keeps a HYPERLINK() formula's address with the text Excel shows", () => {
+    const zip = zipSync({
+      "xl/workbook.xml": strToU8('<workbook><sheets><sheet name="A" r:id="r1"/></sheets></workbook>'),
+      "xl/_rels/workbook.xml.rels": strToU8('<Relationships><Relationship Id="r1" Target="worksheets/sheet1.xml"/></Relationships>'),
+      "xl/worksheets/sheet1.xml": strToU8(
+        '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>site</t></is></c></row>' +
+          '<row r="2"><c r="A2" t="str"><f>HYPERLINK("https://bugmole.com/?a=""1""","Bugmole")</f><v>Bugmole</v></c></row></sheetData></worksheet>',
+      ),
+    });
+    expect(readTable("f.xlsx", Buffer.from(zip))!.rows[0]).toEqual(['[Bugmole](https://bugmole.com/?a="1")']);
+  });
+
+  it("makes web addresses, Markdown links and HTML links clickable, and leaves the rest as text", () => {
+    const html = textToHtml("See https://bugmole.com/demo?a=1&b=2. Or www.bugmole.com\nBook a [call](https://cal.com/nhi) or <a href=\"https://bugmole.com/case\">our case</a>.\n<b>x</b> [bad](javascript:alert(1))");
+    expect(html).toBe(
+      '<p>See <a href="https://bugmole.com/demo?a=1&amp;b=2">https://bugmole.com/demo?a=1&amp;b=2</a>. Or <a href="https://www.bugmole.com">www.bugmole.com</a></p>' +
+        '<p>Book a <a href="https://cal.com/nhi">call</a> or <a href="https://bugmole.com/case">our case</a>.</p>' +
+        "<p>&lt;b&gt;x&lt;/b&gt; [bad](javascript:alert(1))</p>",
+    );
+    expect(textWithLinks("Book a [call](https://cal.com/nhi), see www.x.com")).toBe("Book a call (https://cal.com/nhi), see www.x.com");
   });
 });
 
