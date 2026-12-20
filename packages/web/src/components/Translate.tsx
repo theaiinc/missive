@@ -132,7 +132,7 @@ export function TranslatedBody({ translation }: { translation: Translation }) {
   return (
     <div className="px-4 py-3 text-sm text-foreground leading-relaxed" lang={translation.to}>
       {translation.subject && <p className="font-medium mb-2">{translation.subject}</p>}
-      <div className="whitespace-pre-wrap">{translation.body}</div>
+      <div className="whitespace-pre-wrap [overflow-wrap:anywhere]">{translation.body}</div>
       {translation.truncated && (
         <p className="mt-3 text-xs text-muted-foreground">This message is long; only its beginning was translated.</p>
       )}
