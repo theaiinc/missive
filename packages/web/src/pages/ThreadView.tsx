@@ -344,17 +344,17 @@ function EmailCard({ missive, drafts }: { missive: Missive; drafts: StoredDraft[
   }, [bodyHtml, resizeIframe]);
 
   return (
-    <div className="border border-border rounded-lg bg-card">
-      <div className="flex items-center justify-between p-4 pb-3">
-        <div className="flex items-center gap-3">
-          <Avatar className="h-8 w-8">
+    <div className="min-w-0 overflow-hidden border border-border rounded-lg bg-card">
+      <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2 p-4 pb-3">
+        <div className="flex min-w-0 flex-1 items-start gap-3">
+          <Avatar className="h-8 w-8 shrink-0">
             <AvatarFallback className="text-xs bg-muted text-muted-foreground">
               {missive.from.name?.[0]?.toUpperCase() ??
                 missive.from.address[0]?.toUpperCase() ??
                 "?"}
             </AvatarFallback>
           </Avatar>
-          <div>
+          <div className="min-w-0 break-words">
             <p className="text-sm font-medium text-foreground">
               {missive.from.name ?? missive.from.address}
             </p>
@@ -366,7 +366,7 @@ function EmailCard({ missive, drafts }: { missive: Missive; drafts: StoredDraft[
               <div className="mt-0.5">
                 <span
                   className={cn(
-                    "inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium leading-tight",
+                    "inline-flex max-w-full items-center px-1.5 py-0.5 rounded text-[10px] font-medium leading-tight break-all",
                     (getColor(missive.accountEmail) ?? { bg: "bg-gray-500", text: "text-white" }).bg,
                     (getColor(missive.accountEmail) ?? { bg: "bg-gray-500", text: "text-white" }).text,
                   )}
@@ -377,7 +377,7 @@ function EmailCard({ missive, drafts }: { missive: Missive; drafts: StoredDraft[
             )}
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {mailbox && (
             <Button variant="outline" size="sm" onClick={() => void reply()}>
               <Reply className="w-3.5 h-3.5 mr-1.5" />
@@ -430,7 +430,7 @@ function EmailCard({ missive, drafts }: { missive: Missive; drafts: StoredDraft[
             onLoad={onIframeLoad}
           />
         ) : (
-          <div className="px-4 py-3 text-sm text-foreground whitespace-pre-wrap leading-relaxed">
+          <div className="px-4 py-3 text-sm text-foreground whitespace-pre-wrap leading-relaxed [overflow-wrap:anywhere]">
             {missive.body}
           </div>
         )}
