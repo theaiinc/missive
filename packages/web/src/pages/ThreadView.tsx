@@ -346,7 +346,7 @@ function EmailCard({ missive, drafts }: { missive: Missive; drafts: StoredDraft[
   return (
     <div className="min-w-0 overflow-hidden border border-border rounded-lg bg-card">
       <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2 p-4 pb-3">
-        <div className="flex min-w-0 flex-1 items-start gap-3">
+        <div className="flex min-w-0 flex-[1_1_14rem] items-start gap-3">
           <Avatar className="h-8 w-8 shrink-0">
             <AvatarFallback className="text-xs bg-muted text-muted-foreground">
               {missive.from.name?.[0]?.toUpperCase() ??
