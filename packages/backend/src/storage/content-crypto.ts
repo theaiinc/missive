@@ -23,7 +23,7 @@ export const ENCRYPTED_COLUMNS = {
   calendars: ["name", "source_url", "external_id"],
   calendar_events: ["summary", "description", "location", "organizer", "attendees", "url"],
   push_subscriptions: ["subscription"],
-  signatures: ["text"],
+  signatures: ["text", "html"],
   // Written encrypted from the start, so the startup backfill skips it (its content is large).
   attachments: ["filename", "content"],
 } as const;

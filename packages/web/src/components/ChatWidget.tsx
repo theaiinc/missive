@@ -1,6 +1,7 @@
-import { useState, useRef, useEffect, useCallback } from "react";
+import { useState, useRef, useEffect, useLayoutEffect, useCallback } from "react";
 import { MessageCircle, X, Send, Bot, User, Loader2, Check, XCircle, Sparkles, Paperclip, FileText, AlertCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { chatEnter } from "@/lib/keys";
 import { useChat } from "@/hooks/useChat";
 import { ACCEPT, MAX_FILES, useChatFiles } from "@/hooks/useChatFiles";
 
@@ -110,7 +111,7 @@ export function ChatWidget() {
   const [rulePending, setRulePending] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
   const { files, add: addFiles, remove: removeFile, clear: clearFiles, reading, ready } = useChatFiles();
@@ -378,12 +379,21 @@ export function ChatWidget() {
     ]);
   }, []);
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Enter" && !e.shiftKey) {
+  // Enter sends; Shift+Enter starts a new line (lib/keys.ts).
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (chatEnter(e) === "send") {
       e.preventDefault();
       send();
     }
   };
+
+  // The box grows with what you write, up to about eight lines, then scrolls.
+  useLayoutEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 176)}px`;
+  }, [input]);
 
   return (
     <>
@@ -479,7 +489,7 @@ export function ChatWidget() {
                     className={cn(
                       "max-w-[80%] rounded-2xl px-3.5 py-2 text-sm leading-relaxed",
                       msg.role === "user"
-                        ? "bg-primary text-primary-foreground rounded-tr-sm"
+                        ? "bg-primary text-primary-foreground rounded-tr-sm whitespace-pre-wrap break-words"
                         : "bg-muted text-foreground rounded-tl-sm"
                     )}
                   >
@@ -587,16 +597,17 @@ export function ChatWidget() {
               >
                 <Paperclip className="w-4 h-4" />
               </button>
-              <input
+              <textarea
                 ref={inputRef}
-                type="text"
+                rows={1}
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 onKeyDown={handleKeyDown}
                 onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); addFiles(e.clipboardData.files); } }}
                 placeholder={files.length ? "Ask about the files..." : "Ask Missive AI..."}
                 disabled={streaming || rulePending}
-                className="flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground outline-none disabled:opacity-50"
+                aria-label="Ask Missive AI"
+                className="flex-1 resize-none max-h-44 overflow-y-auto bg-transparent py-1 text-sm leading-5 text-foreground placeholder:text-muted-foreground outline-none disabled:opacity-50"
               />
               <button
                 onClick={send}
