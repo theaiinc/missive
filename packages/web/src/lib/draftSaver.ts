@@ -12,9 +12,11 @@ export type DraftPayload = {
   html?: string;
   /** Everything as plain text: what you wrote, then the signature and quote. */
   text?: string;
-  /** The signature and a reply's quote, as shown below the editor. */
+  /** The signature and a reply's quote, as plain text (what older apps reopen). */
   tail?: string;
-  /** A reply's original quote. */
+  /** The signature as edited, with its links ("" for none). Drafts saved before it have only `tail`. */
+  signatureHtml?: string;
+  /** A reply's quote. */
   quote?: string;
   replyTo?: string;
   threadId?: string;
@@ -45,6 +47,8 @@ export type ComposeDraft = {
   text?: string;
   html?: string;
   tail?: string;
+  signatureHtml?: string;
+  quote?: string;
   replyTo?: string;
   threadId?: string;
   fromName?: string;
@@ -67,6 +71,8 @@ export function draftFromStored(stored: StoredDraft): ComposeDraft {
     text: p.replyTo ? p.quote ?? "" : undefined,
     html: p.html,
     tail: p.tail,
+    signatureHtml: p.signatureHtml,
+    quote: p.quote,
     replyTo: p.replyTo,
     threadId: p.threadId,
     fromName: p.fromName,

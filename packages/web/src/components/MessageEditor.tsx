@@ -5,6 +5,7 @@ import Link from "@tiptap/extension-link";
 import { Bold, Italic, Link as LinkIcon, List, ListOrdered, Unlink } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+import { isLinkShortcut } from "@/lib/keys";
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
@@ -15,20 +16,29 @@ export const textToHtml = (text: string) =>
 /** What you've written, as plain text: paragraphs apart by a blank line. */
 export const editorText = (editor: Editor | null) => editor?.getText({ blockSeparator: "\n\n" }) ?? "";
 
-/** The editor for a message's body: bold, italics, links and lists (Markdown shortcuts like "- " and "**" work too). */
-export function useMessageEditor({ text, autofocus }: { text?: string; autofocus?: boolean }) {
+/** What the editor knows how to hold: paragraphs, bold, italics, lists, headings and links. */
+export const messageExtensions = () => [
+  StarterKit.configure({ heading: { levels: [1, 2, 3] } }),
+  Link.configure({ openOnClick: false, autolink: true, defaultProtocol: "https", protocols: ["mailto"] }),
+];
+
+/**
+ * The editor for a message's body (or a signature): bold, italics, links and
+ * lists (Markdown shortcuts like "- " and "**" work too). Start it from `html`
+ * to keep formatting and links, or from plain `text`.
+ */
+export function useMessageEditor({ text, html, autofocus, label = "Message", compact }: { text?: string; html?: string; autofocus?: boolean; label?: string; compact?: boolean }) {
   return useEditor({
-    extensions: [
-      StarterKit.configure({ heading: { levels: [1, 2, 3] } }),
-      Link.configure({ openOnClick: false, autolink: true, defaultProtocol: "https", protocols: ["mailto"] }),
-    ],
-    content: textToHtml(text ?? ""),
+    extensions: messageExtensions(),
+    content: html ?? textToHtml(text ?? ""),
     autofocus: autofocus ? "start" : false,
     editorProps: {
       attributes: {
-        "aria-label": "Message",
-        class:
-          "prose prose-sm dark:prose-invert max-w-none min-h-[12rem] px-3 py-2 leading-relaxed focus:outline-none [&_p]:my-2 [&_ul]:my-2 [&_ol]:my-2",
+        "aria-label": label,
+        class: cn(
+          "prose prose-sm dark:prose-invert max-w-none px-3 py-2 leading-relaxed focus:outline-none [&_p]:my-2 [&_ul]:my-2 [&_ol]:my-2",
+          compact ? "min-h-[4rem]" : "min-h-[12rem]",
+        ),
       },
     },
   });
@@ -67,8 +77,19 @@ export function MessageEditor({ editor }: { editor: Editor | null }) {
     }
     setLink(null);
   };
+  const openLink = () => setLink(link === null ? editor.getAttributes("link").href ?? "" : null);
   return (
-    <div className="rounded-md border border-input bg-background focus-within:ring-2 focus-within:ring-ring">
+    <div
+      className="rounded-md border border-input bg-background focus-within:ring-2 focus-within:ring-ring"
+      // Ctrl+K / ⌘K in the text opens the link box, as in Gmail and Docs (and keeps the browser's search from taking it).
+      onKeyDown={(e) => {
+        if (isLinkShortcut(e) && editor.view.dom.contains(e.target as Node)) {
+          e.preventDefault();
+          e.stopPropagation();
+          openLink();
+        }
+      }}
+    >
       <div className="flex items-center gap-0.5 border-b border-input px-1.5 py-1" role="toolbar" aria-label="Formatting">
         <ToolButton label={`Bold (${mod}B)`} active={editor.isActive("bold")} onClick={() => editor.chain().focus().toggleBold().run()}>
           <Bold className="w-4 h-4" />
@@ -76,7 +97,7 @@ export function MessageEditor({ editor }: { editor: Editor | null }) {
         <ToolButton label={`Italic (${mod}I)`} active={editor.isActive("italic")} onClick={() => editor.chain().focus().toggleItalic().run()}>
           <Italic className="w-4 h-4" />
         </ToolButton>
-        <ToolButton label="Link" active={editor.isActive("link")} onClick={() => setLink(link === null ? editor.getAttributes("link").href ?? "" : null)}>
+        <ToolButton label={`Link (${mod}K)`} active={editor.isActive("link")} onClick={openLink}>
           <LinkIcon className="w-4 h-4" />
         </ToolButton>
         {editor.isActive("link") && (

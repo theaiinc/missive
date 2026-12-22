@@ -48,7 +48,8 @@ export function useSenders(): Sender[] {
   return [...hosted, ...viaGmail];
 }
 
-export type Signature = { address: string; text: string; source: "missive" | "gmail" | "none" };
+/** A signature: plain text, and HTML with its links and formatting ("" without one). */
+export type Signature = { address: string; text: string; html: string; source: "missive" | "gmail" | "none" };
 
 /** The signature for an address you send from (yours from Settings, else your Gmail one). */
 export function useSignature(address: string | undefined) {
@@ -56,7 +57,7 @@ export function useSignature(address: string | undefined) {
     queryKey: ["signature", address],
     queryFn: async () => {
       const res = await fetch(`/api/v1/signatures?address=${encodeURIComponent(address!)}`);
-      return res.ok ? res.json() : { address: address!, text: "", source: "none" };
+      return res.ok ? res.json() : { address: address!, text: "", html: "", source: "none" };
     },
     enabled: !!address,
     staleTime: 10 * 60_000,

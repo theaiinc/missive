@@ -12,6 +12,7 @@ import type { ApiToken, CreatedApiToken } from "@theaiinc/missive-core";
 import { disablePush, enablePush, pushState, type PushState } from "@/lib/push";
 import { useMe, useSenders, useSignature } from "@/hooks/useMe";
 import { cn } from "@/lib/utils";
+import { MessageEditor, editorText, textToHtml, useMessageEditor } from "@/components/MessageEditor";
 import { useAccountColors, colorOptions } from "@/hooks/useAccountColors";
 import { useEntityConfig, ConfigItem } from "@/hooks/useEntityConfig";
 import { apiJson } from "@/lib/api";
@@ -1244,20 +1245,35 @@ function Signatures() {
 function SignatureCard({ address, label }: { address: string; label: string }) {
   const queryClient = useQueryClient();
   const { data } = useSignature(address);
-  const [text, setText] = useState<string | null>(null);
+  // The signature with its links and formatting: Ctrl+K (⌘K) or the link button adds a link.
+  const editor = useMessageEditor({ label: `Signature for ${address}`, compact: true });
+  const [edited, setEdited] = useState(false);
   const [saving, setSaving] = useState(false);
-  const value = text ?? data?.text ?? "";
+  useEffect(() => {
+    if (!editor) return;
+    const onUpdate = () => setEdited(true);
+    editor.on("update", onUpdate);
+    return () => {
+      editor.off("update", onUpdate);
+    };
+  }, [editor]);
+  // What's saved (or Gmail's), once it loads, unless you've started editing.
+  useEffect(() => {
+    if (editor && data && !edited) editor.commands.setContent(data.html ?? textToHtml(data.text), false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editor, data?.html, data?.text]);
   const save = async () => {
+    if (!editor) return;
     setSaving(true);
     try {
       const res = await fetch("/api/v1/signatures", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ address, text: value }),
+        body: JSON.stringify({ address, html: editor.isEmpty ? "" : editor.getHTML(), text: editorText(editor) }),
       });
       if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error ?? `Not saved (${res.status})`);
       queryClient.setQueryData(["signature", address], await res.json());
-      setText(null);
+      setEdited(false);
       toast.success(`Signature saved for ${address}`);
     } catch (e) {
       toast.error((e as Error).message);
@@ -1269,17 +1285,11 @@ function SignatureCard({ address, label }: { address: string; label: string }) {
     <Card className="p-4 space-y-2">
       <div className="flex items-center justify-between gap-2">
         <p className="text-sm font-medium text-foreground truncate">{label}</p>
-        {data?.source === "gmail" && text === null && <Badge variant="secondary" className="text-[10px]">From Gmail</Badge>}
+        {data?.source === "gmail" && !edited && <Badge variant="secondary" className="text-[10px]">From Gmail</Badge>}
       </div>
-      <textarea
-        value={value}
-        onChange={(e) => setText(e.target.value)}
-        rows={4}
-        placeholder={data ? "No signature" : "Loading…"}
-        className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm leading-relaxed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      />
+      <MessageEditor editor={editor} />
       <div className="flex justify-end">
-        <Button size="sm" disabled={saving || text === null} onClick={save}>
+        <Button size="sm" disabled={saving || !edited} onClick={save}>
           {saving && <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />}
           Save
         </Button>

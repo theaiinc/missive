@@ -8,6 +8,7 @@ import { useSenders, useSignature } from "@/hooks/useMe";
 import { Loader2, Paperclip, Sparkles, X } from "lucide-react";
 import { formatSize } from "@/components/Attachments";
 import { MessageEditor, editorText, textToHtml, useMessageEditor } from "@/components/MessageEditor";
+import { legacySignatureText, signatureBlockHtml, tailText } from "@/lib/signature";
 import { DraftSaver, draftFromStored, draftIsEmpty, putDraft, type ComposeDraft, type DraftAttachment, type DraftBody, type SaveStatus } from "@/lib/draftSaver";
 
 /** What a new message starts with (see ComposeDraft); draftFromStored makes one from a saved draft. */
@@ -111,24 +112,35 @@ function ComposeDialog({ draft, onClose }: { draft: Draft; onClose: () => void }
     };
   }, [editor]);
 
-  // What follows what you write, as plain text: your signature for the From address, then a reply's quote.
-  const quote = draft.replyTo ? (draft.text ?? "").replace(/^\s+/, "") : "";
+  // Below what you write: your signature for the From address (with its links), then a reply's quote.
+  const [quote, setQuote] = useState(draft.replyTo ? (draft.text ?? "").replace(/^\s+/, "") : "");
   const { data: signature } = useSignature(values.from);
-  const tailFor = (sig: string) => [sig ? `-- \n${sig}` : "", quote].filter(Boolean).join("\n\n");
-  const [tail, setTail] = useState(draft.tail ?? quote);
-  // Swap the signature in when it loads or the From address changes, unless the tail was edited.
-  // A reopened draft keeps the tail it was saved with.
-  const shownTail = useRef<string | null>(draft.tail !== undefined ? null : quote);
+  // A reopened draft keeps the signature it was saved with (older drafts saved it only as text).
+  const savedSignature =
+    draft.signatureHtml ?? (draft.tail !== undefined ? textToHtml(legacySignatureText(draft.tail, draft.replyTo ? (draft.text ?? "").replace(/^\s+/, "") : "")) : undefined);
+  const sigEditor = useMessageEditor({ html: savedSignature ?? "", label: "Signature", compact: true });
+  // Once you edit the signature (or reopen a draft), changing From no longer replaces it.
+  const sigEdited = useRef(savedSignature !== undefined);
   useEffect(() => {
-    if (!signature) return;
-    const next = tailFor(signature.text);
-    setTail((t) => {
-      if (t !== shownTail.current) return t;
-      shownTail.current = next;
-      return next;
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [signature?.text, signature?.address]);
+    if (!sigEditor) return;
+    const onUpdate = () => {
+      sigEdited.current = true;
+      touch();
+      setEditorVersion((n) => n + 1);
+    };
+    sigEditor.on("update", onUpdate);
+    return () => {
+      sigEditor.off("update", onUpdate);
+    };
+  }, [sigEditor]);
+  // Swap the signature in when it loads or the From address changes, unless it was edited.
+  useEffect(() => {
+    if (!sigEditor || !signature || sigEdited.current) return;
+    sigEditor.commands.setContent(signature.html ?? textToHtml(signature.text), false);
+    setEditorVersion((n) => n + 1);
+  }, [sigEditor, signature?.html, signature?.text, signature?.address]);
+  const signatureHtml = () => (sigEditor && !sigEditor.isEmpty ? sigEditor.getHTML() : "");
+  const tail = () => tailText(editorText(sigEditor), quote);
 
   // "Write with AI": writes above the signature and quote.
   const [instructions, setInstructions] = useState("");
@@ -148,7 +160,7 @@ function ComposeDialog({ draft, onClose }: { draft: Draft; onClose: () => void }
           subject: values.subject,
           current: above.trim() ? above : undefined,
           fromName: draft.fromName ?? mailboxes.find((m) => m.address === values.from)?.displayName,
-          hasSignature: !!signature?.text,
+          hasSignature: !!sigEditor && !sigEditor.isEmpty,
         }),
       });
       const body = await res.json().catch(() => ({}));
@@ -169,8 +181,9 @@ function ComposeDialog({ draft, onClose }: { draft: Draft; onClose: () => void }
     payload: {
       ...values,
       html: editor && !editor.isEmpty ? editor.getHTML() : "",
-      text: [written().trim(), tail.trim()].filter(Boolean).join("\n\n"),
-      tail,
+      text: [written().trim(), tail().trim()].filter(Boolean).join("\n\n"),
+      tail: tail(),
+      signatureHtml: signatureHtml(),
       quote: quote || undefined,
       replyTo: draft.replyTo,
       threadId: draft.threadId,
@@ -194,7 +207,7 @@ function ComposeDialog({ draft, onClose }: { draft: Draft; onClose: () => void }
     const timer = window.setTimeout(() => void saveDraft(), 1500);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [values, tail, files, reattach, editorVersion]);
+  }, [values, quote, files, reattach, editorVersion]);
 
   // Leaving or hiding the page: save now, with keepalive so it gets there even as the page goes.
   useEffect(() => {
@@ -250,7 +263,7 @@ function ComposeDialog({ draft, onClose }: { draft: Draft; onClose: () => void }
   const send = async () => {
     // The message as both parts: formatted (the server cleans it) and plain, for older servers and API callers.
     const formatted = editor && !editor.isEmpty ? editor.getHTML() : "";
-    const text = [written().trim(), tail.trim()].filter(Boolean).join("\n\n");
+    const text = [written().trim(), tail().trim()].filter(Boolean).join("\n\n");
     if (!text) {
       setError("Write a message.");
       editor?.commands.focus();
@@ -270,7 +283,8 @@ function ComposeDialog({ draft, onClose }: { draft: Draft; onClose: () => void }
         body: JSON.stringify({
           ...values,
           text,
-          html: formatted + textToHtml(tail),
+          // The signature keeps its links; the quote is plain text.
+          html: formatted + signatureBlockHtml(signatureHtml()) + textToHtml(quote),
           replyTo: draft.replyTo,
           readReceipt,
           attachments: await Promise.all(files.map(encode)),
@@ -387,13 +401,17 @@ function ComposeDialog({ draft, onClose }: { draft: Draft; onClose: () => void }
             <span className={label}>Message</span>
             <MessageEditor editor={editor} />
           </div>
-          {tail && (
+          <div className="grid gap-1">
+            <span className={label}>Signature</span>
+            <MessageEditor editor={sigEditor} />
+          </div>
+          {quote && (
             <label className="grid gap-1">
-              <span className={label}>{quote ? "Signature and quoted message" : "Signature"}</span>
+              <span className={label}>Quoted message</span>
               <textarea
-                value={tail}
-                onChange={(e) => { touch(); setTail(e.target.value); }}
-                rows={Math.min(8, tail.split("\n").length + 1)}
+                value={quote}
+                onChange={(e) => { touch(); setQuote(e.target.value); }}
+                rows={Math.min(8, quote.split("\n").length + 1)}
                 className="rounded-md border border-input bg-muted/30 px-3 py-2 text-sm leading-relaxed text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               />
             </label>
