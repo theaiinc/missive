@@ -3,6 +3,7 @@ import { Container } from "@cloudflare/containers";
 import { DataCipher } from "../../core/src/crypto";
 import { AI_MODEL, WRITING_MODEL, aiUsage, chatCompletions, fileText, type AiEnv } from "./ai";
 import { imageProxy } from "./image-proxy";
+import { avatar } from "./avatar";
 import { STUCK_AFTER_MS, rolloutStep, type RolloutState } from "./rollout";
 
 export { AiBudget } from "./ai";
@@ -329,6 +330,8 @@ export default {
     if (url.pathname.startsWith("/internal/")) return json({ error: "Not found" }, 404);
     // Remote images in mail, fetched for the reader (image-proxy.ts).
     if (url.pathname === "/img" && request.method === "GET") return imageProxy(url, env.EDGE_SECRET);
+    // Profile pictures from Gravatar, by address hash (avatar.ts).
+    if (url.pathname.startsWith("/avatar/") && request.method === "GET") return avatar(url.pathname);
     // /api/* and /auth/* go to the API; everything else is the web app
     // (run_worker_first in wrangler.jsonc sends only these paths here).
     if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/auth/")) {

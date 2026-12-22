@@ -16,6 +16,7 @@ import { MessageEditor, editorText, textToHtml, useMessageEditor } from "@/compo
 import { useAccountColors, colorOptions } from "@/hooks/useAccountColors";
 import { useEntityConfig, ConfigItem } from "@/hooks/useEntityConfig";
 import { apiJson } from "@/lib/api";
+import { PersonAvatar } from "@/components/PersonAvatar";
 
 interface AccountInfo {
   id: string;
@@ -1035,6 +1036,8 @@ export function Settings() {
       </div>
 
       <div className="flex-1 px-4 sm:px-8 py-6 space-y-8 overflow-y-auto">
+        {me?.email && <ProfilePicture email={me.email} name={me.name} />}
+
         {me?.accountUrl && <SignInSecurity accountUrl={me.accountUrl} email={me.email} />}
 
         <ApiTokens />
@@ -1303,6 +1306,40 @@ function SignatureCard({ address, label }: { address: string; label: string }) {
  * only be registered on Aegis's own site, since that's where it's checked.
  * These open the Aegis account page at the right spot, in a new tab.
  */
+/** Where the picture beside your name comes from, and how to change it. */
+function ProfilePicture({ email, name }: { email: string; name?: string | null }) {
+  return (
+    <section>
+      <div className="flex items-center gap-2 mb-2">
+        <h3 className="text-sm font-medium text-foreground">Profile picture</h3>
+      </div>
+      <div className="flex items-start gap-4">
+        <PersonAvatar
+          className="h-12 w-12 shrink-0"
+          address={email}
+          name={name}
+          letters={2}
+          fallbackClassName="bg-primary text-primary-foreground"
+        />
+        <div className="min-w-0">
+          <p className="text-sm text-muted-foreground mb-3">
+            Missive shows the picture set on Gravatar for each address, yours ({email}) and the people who write to
+            you. Apps that use Gravatar show yours to the people you write to as well. To add or change it, sign in to
+            Gravatar with this address. A new picture can take up to a week to show here.
+          </p>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => window.open("https://gravatar.com/profile/avatars", "_blank", "noopener,noreferrer")}
+          >
+            Set your picture on Gravatar
+          </Button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function SignInSecurity({ accountUrl, email }: { accountUrl: string; email: string }) {
   const open = (anchor: string) => window.open(`${accountUrl}#${anchor}`, "_blank", "noopener,noreferrer");
   return (

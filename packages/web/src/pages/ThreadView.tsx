@@ -4,7 +4,7 @@ import { useRef, useEffect, useCallback, useMemo, useState } from "react";
 import type { Missive, Thread } from "@theaiinc/missive-core";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { PersonAvatar } from "@/components/PersonAvatar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Separator } from "@/components/ui/separator";
 import { ArrowLeft, FilePen, ImageOff, MailOpen, Reply, Trash2 } from "lucide-react";
@@ -347,13 +347,7 @@ function EmailCard({ missive, drafts }: { missive: Missive; drafts: StoredDraft[
     <div className="min-w-0 overflow-hidden border border-border rounded-lg bg-card">
       <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2 p-4 pb-3">
         <div className="flex min-w-0 flex-[1_1_14rem] items-start gap-3">
-          <Avatar className="h-8 w-8 shrink-0">
-            <AvatarFallback className="text-xs bg-muted text-muted-foreground">
-              {missive.from.name?.[0]?.toUpperCase() ??
-                missive.from.address[0]?.toUpperCase() ??
-                "?"}
-            </AvatarFallback>
-          </Avatar>
+          <PersonAvatar className="h-8 w-8 shrink-0" address={missive.from.address} name={missive.from.name} />
           <div className="min-w-0 break-words">
             <p className="text-sm font-medium text-foreground">
               {missive.from.name ?? missive.from.address}
