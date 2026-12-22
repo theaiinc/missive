@@ -5,8 +5,10 @@
  *   and in the aegis-idp-vault Secret Manager). Losing it makes every
  *   encrypted value unreadable.
  * - Keys are derived from it with HKDF-SHA256, one per scope: `user:<id>` for
- *   a user's own mail, `system:<name>` for data that exists before a user is
- *   known (e.g. raw inbound mail). One user's key can't open another's rows.
+ *   a user's own mail, `team:<id>` for a shared team inbox (any member can
+ *   open it; no member's own key is involved), `system:<name>` for data that
+ *   exists before a user is known (e.g. raw inbound mail). One user's key
+ *   can't open another's rows, nor a team's.
  * - Values are AES-256-GCM with a random 96-bit IV. The caller's `aad` label
  *   (e.g. "missives.body") is authenticated, so a ciphertext can't be moved to
  *   another column or object and still decrypt.
@@ -28,9 +30,10 @@ const BINARY_MAGIC = te.encode("MVE1");
 const IV_BYTES = 12;
 const HKDF_SALT = te.encode("missive/data-key/v1");
 
-export type Scope = `user:${string}` | `system:${string}`;
+export type Scope = `user:${string}` | `team:${string}` | `system:${string}`;
 
 export const userScope = (userId: string): Scope => `user:${userId}`;
+export const teamScope = (teamId: string): Scope => `team:${teamId}`;
 
 function b64url(bytes: Uint8Array): string {
   let s = "";

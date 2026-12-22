@@ -173,7 +173,7 @@ export class UsersService {
 
   /** Everyone, for the admin console: who they are, their organization, and their mailboxes. */
   async directory(): Promise<{ id: string; email: string; name?: string; client: string | null; tenant: string | null; signedIn: boolean; lastLoginAt: string | null; mailboxes: string[]; logins: string[] }[]> {
-    const { rows } = await this.pg.systemQuery(`SELECT id, email, name, aegis_client, aegis_tenant, aegis_sub, last_login_at FROM users`);
+    const { rows } = await this.pg.systemQuery(`SELECT id, email, name, aegis_client, aegis_tenant, aegis_sub, last_login_at FROM users WHERE kind = 'person'`);
     const people = await Promise.all(
       rows.map(async (r: any) => ({
         id: r.id,
@@ -199,7 +199,7 @@ export class UsersService {
   /** Asked by the scheduler every minute, so it's memoized until something is written (PostgresService.memo). */
   async all(): Promise<RequestUser[]> {
     return this.pg.memo("users:all", async () => {
-      const { rows } = await this.pg.systemQuery(`SELECT id, email, name FROM users ORDER BY created_at`);
+      const { rows } = await this.pg.systemQuery(`SELECT id, email, name FROM users WHERE kind = 'person' ORDER BY created_at`);
       return Promise.all(rows.map(rowToUser));
     });
   }
