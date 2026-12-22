@@ -1,0 +1,68 @@
+# Missive staging (missive-staging.stevetran-dev.workers.dev): every push to main is tested and
+# deployed here, the web app, the edge Worker and the API container (packages/edge, env.staging).
+# Production gets only a commit that passed this workflow: Actions → Promote Missive to
+# production (promote.yml). Needs the CLOUDFLARE_API_TOKEN repository secret.
+name: Missive staging
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: missive-staging
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Test and deploy Missive to staging
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    environment:
+      name: staging
+      url: https://missive-staging.stevetran-dev.workers.dev
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      BASE: https://missive-staging.stevetran-dev.workers.dev
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: pnpm install --frozen-lockfile
+      - name: Typecheck and test the API and web app
+        run: |
+          pnpm --filter @theaiinc/missive-core run build
+          pnpm --filter @theaiinc/missive-backend run lint
+          pnpm --filter @theaiinc/missive-backend test
+          pnpm --filter @theaiinc/missive-web test
+      - name: Typecheck and test the edge Worker
+        run: pnpm --filter @theaiinc/missive-edge run typecheck && pnpm --filter @theaiinc/missive-edge test
+      - name: Build and deploy (staging)
+        run: pnpm --filter @theaiinc/missive-edge run deploy:staging
+      # The Worker's cron restarts the API container until it runs this deploy's image
+      # (packages/edge/src/rollout.ts); the API also runs its database migrations on start.
+      - name: Wait for the new API build
+        run: |
+          build=$(cat .missive-build)
+          for i in $(seq 1 48); do
+            live=$(curl -fsS "$BASE/api/v1/health" | node -pe 'JSON.parse(require("fs").readFileSync(0)).build ?? ""' 2>/dev/null || true)
+            if [ "$live" = "$build" ]; then echo "API is on $build after $((i * 5))s"; exit 0; fi
+            sleep 5
+          done
+          echo "::error::Staging API still reports build '${live}', expected '${build}' 4 minutes after deploying"
+          exit 1
+      - name: Smoke test staging
+        run: |
+          set -eu
+          test "$(curl -s -o /dev/null -w '%{http_code}' "$BASE/")" = 200
+          # The API refuses anyone not signed in.
+          code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/v1/folders")
+          test "$code" = 401 || { echo "::error::/api/v1/folders answered $code signed out, expected 401"; exit 1; }

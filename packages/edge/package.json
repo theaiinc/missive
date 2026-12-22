@@ -9,7 +9,8 @@
     "typecheck": "wrangler types && tsc --noEmit",
     "deploy": "pnpm --filter @theaiinc/missive-web exec vite build && wrangler deploy --containers-rollout=immediate --var MISSIVE_BUILD:$(node scripts/stamp-build.mjs)",
     "test": "vitest run",
-    "deploy:relay": "wrangler deploy --config relay/wrangler.jsonc --profile octopus"
+    "deploy:relay": "wrangler deploy --config relay/wrangler.jsonc --profile octopus",
+    "deploy:staging": "pnpm --filter @theaiinc/missive-web exec vite build && wrangler deploy --env staging --containers-rollout=immediate --var MISSIVE_BUILD:$(node scripts/stamp-build.mjs)"
   },
   "dependencies": {
     "@cloudflare/containers": "0.3.7"

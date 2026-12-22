@@ -103,5 +103,62 @@
   // Listing any makes wrangler replace the whole set on every deploy, and it
   // then also needs to read each zone's routes, which the deploy token can't
   // for bugmole.com. With no routes, wrangler leaves the domains alone.
-  "routes": []
+  "routes": [],
+  // Staging: missive-staging.stevetran-dev.workers.dev. Every push to main deploys here
+  // (.github/workflows/staging.yml); production gets only a commit that passed staging
+  // (.github/workflows/promote.yml). Its own database (Neon project missive-staging, no
+  // customer mail), its own inbound bucket and its own Aegis client (missive-staging), so
+  // nothing here reaches production data. No Bugmole mail site, bill feed, forwarding,
+  // relays, rule webhooks or Web Push.
+  // Secrets (all from Arcana, arcana://missive-staging/* and arcana://neon/missive-staging/*):
+  // DATABASE_URL, AEGIS_CLIENT_SECRET, SESSION_SECRET, MISSIVE_DATA_KEY, EDGE_SECRET,
+  // INBOUND_SECRET, ADMIN_TOKEN.
+  "env": {
+    "staging": {
+      "name": "missive-staging",
+      "workers_dev": true,
+      "routes": [],
+      "containers": [
+        {
+          "class_name": "MissiveApi",
+          "image": "../../Dockerfile.backend",
+          "image_build_context": "../..",
+          "instance_type": "basic",
+          "max_instances": 1,
+          "rollout_step_percentage": 100
+        }
+      ],
+      "durable_objects": {
+        "bindings": [
+          { "name": "API", "class_name": "MissiveApi" },
+          { "name": "AI_BUDGET", "class_name": "AiBudget" }
+        ]
+      },
+      "migrations": [
+        { "tag": "v1", "new_sqlite_classes": ["MissiveApi"] },
+        { "tag": "v2", "new_sqlite_classes": ["AiBudget"] }
+      ],
+      "ai": { "binding": "AI" },
+      "triggers": { "crons": ["* * * * *"] },
+      "send_email": [{ "name": "EMAIL" }],
+      "r2_buckets": [{ "binding": "INBOUND", "bucket_name": "missive-inbound-staging" }],
+      "vars": {
+        "APP_URL": "https://missive-staging.stevetran-dev.workers.dev",
+        "RULE_WEBHOOK_TARGETS": "{}",
+        "BILL_FEED_ACCOUNTS": "",
+        "BOOKKEEPER_URL": "",
+        "BOOKKEEPER_BILLS_CLIENT_ID": "",
+        "GCAL_CLIENT_ID": "",
+        "AEGIS_ISSUER": "https://id.theaiinc.com",
+        "AEGIS_CLIENT_ID": "missive-staging",
+        "MISSIVE_SITES": "",
+        "MISSIVE_ORG_NAMES": "missive-staging=The AI Inc (staging)",
+        "FORWARD_UNKNOWN": "",
+        "SEND_RELAYS": "",
+        "AI_DAILY_NEURONS": "500",
+        "VAPID_PUBLIC_KEY": "",
+        "ORGANIZER_SINCE": "2026-12-22T00:00:00Z"
+      }
+    }
+  }
 }
