@@ -32,7 +32,7 @@ import {
   PanelLeftOpen,
   FilePen,
 } from "lucide-react";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { PersonAvatar } from "@/components/PersonAvatar";
 import { Separator } from "@/components/ui/separator";
 import { cn } from "@/lib/utils";
 import { useQuery } from "@tanstack/react-query";
@@ -90,14 +90,6 @@ const navRow = (collapsed: boolean) =>
     collapsed ? "w-10 h-9 mx-auto justify-center" : "w-full gap-3 px-3 py-2",
   );
 
-function initials(name: string) {
-  return name
-    .split(/[\s@.]+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((w) => w[0]!.toUpperCase())
-    .join("");
-}
 
 const COLLAPSED_KEY = "missive.sidebar.collapsed";
 
@@ -492,11 +484,7 @@ function LayoutShell() {
                 aria-expanded={accountOpen}
                 className="rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
               >
-                <Avatar className="h-8 w-8">
-                  <AvatarFallback className="bg-primary text-primary-foreground text-xs">
-                    {me ? initials(me.name ?? me.email) : ""}
-                  </AvatarFallback>
-                </Avatar>
+                <PersonAvatar className="h-8 w-8" address={me?.email} name={me?.name} letters={2} fallbackClassName="bg-primary text-primary-foreground" />
               </button>
               {accountOpen && (
                 <>
@@ -538,11 +526,7 @@ function LayoutShell() {
             </div>
           ) : (
             <div className="flex items-center gap-3 px-2 py-2">
-              <Avatar className="h-8 w-8 shrink-0">
-                <AvatarFallback className="bg-primary text-primary-foreground text-xs">
-                  {me ? initials(me.name ?? me.email) : ""}
-                </AvatarFallback>
-              </Avatar>
+              <PersonAvatar className="h-8 w-8 shrink-0" address={me?.email} name={me?.name} letters={2} fallbackClassName="bg-primary text-primary-foreground" />
               <div className="text-sm leading-tight min-w-0 flex-1">
                 <p className="font-medium text-foreground truncate">
                   {me?.name ?? me?.email ?? ""}

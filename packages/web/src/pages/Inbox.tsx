@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, useCallback } from "react";
 import type { Missive, Folder } from "@theaiinc/missive-core";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { PersonAvatar } from "@/components/PersonAvatar";
 import { Search as SearchIcon, Sparkles, Archive, FolderOpen, Tag, ShieldAlert, ShieldCheck } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useAccountColors } from "@/hooks/useAccountColors";
@@ -709,13 +709,7 @@ export function Inbox() {
               )}
               <div className="flex items-start justify-between gap-2 sm:gap-4">
                 <div className="flex items-start gap-3 min-w-0 flex-1">
-                  <Avatar className="h-9 w-9 mt-0.5 shrink-0">
-                    <AvatarFallback className="text-xs bg-muted text-muted-foreground">
-                      {missive.from.name?.[0]?.toUpperCase() ??
-                        missive.from.address[0]?.toUpperCase() ??
-                        "?"}
-                    </AvatarFallback>
-                  </Avatar>
+                  <PersonAvatar className="h-9 w-9 mt-0.5 shrink-0" address={missive.from.address} name={missive.from.name} />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
                       {missive.status === "unread" && missive.direction !== "outbound" && (

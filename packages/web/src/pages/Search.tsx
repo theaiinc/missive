@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import type { SearchResult, Missive } from "@theaiinc/missive-core";
 import { Input } from "@/components/ui/input";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { PersonAvatar } from "@/components/PersonAvatar";
 import { Search as SearchIcon } from "lucide-react";
 import { apiJson } from "@/lib/api";
 
@@ -58,13 +58,7 @@ export function Search() {
             className="w-full text-left px-4 sm:px-8 py-4 border-b border-border hover:bg-accent/50 transition-colors"
           >
             <div className="flex items-start gap-3">
-              <Avatar className="h-8 w-8 mt-0.5">
-                <AvatarFallback className="text-xs bg-muted text-muted-foreground">
-                  {missive.from.name?.[0]?.toUpperCase() ??
-                    missive.from.address[0]?.toUpperCase() ??
-                    "?"}
-                </AvatarFallback>
-              </Avatar>
+              <PersonAvatar className="h-8 w-8 mt-0.5" address={missive.from.address} name={missive.from.name} />
               <div className="min-w-0 flex-1">
                 <div className="flex items-center justify-between">
                   <span className="text-sm font-medium text-foreground">

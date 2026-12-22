@@ -16,6 +16,12 @@ export default defineConfig({
     port: 5173,
     proxy: {
       "/auth": { target: "http://localhost:4000" },
+      // The edge Worker serves /avatar in production (packages/edge/src/avatar.ts); in dev, straight to Gravatar.
+      "^/avatar/": {
+        target: "https://gravatar.com",
+        changeOrigin: true,
+        rewrite: (path) => `${path}?s=96&d=404&r=g`,
+      },
       "/api": {
         target: "http://localhost:4000",
         changeOrigin: true,
