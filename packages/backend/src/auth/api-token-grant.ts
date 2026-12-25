@@ -42,22 +42,28 @@ import { requireSessionUser } from "../request-context";
  *   never leaves the app's server;
  * - the code is the token encrypted under a key only Missive has, for 5
  *   minutes, bound to the client, its callback and the challenge;
- * - the token gets the client's scope: Scents' is "read" (search and read
- *   mail, nothing else; see auth.middleware.ts readTokenAllowed), and it can
- *   revoke itself (DELETE /api/v1/token) when the app disconnects.
+ * - the token gets the scope the link asked for (`scope`), if the client may
+ *   have it: "read" (search and read mail, nothing else; the default) or
+ *   "send" (also send a new email to one person at a time; auth.middleware.ts).
+ *   The page says which. It can revoke itself (DELETE /api/v1/token) when the
+ *   app disconnects.
  */
 
 /** Web apps that may ask for a token here. Add one only with its exact callbacks (staging and production). */
-export type GrantClient = { name: string; scope: ApiTokenScope; callbacks: readonly string[]; does: string };
+export type GrantScope = Exclude<ApiTokenScope, "full">;
+export type GrantClient = { name: string; scopes: readonly GrantScope[]; callbacks: readonly string[]; does: Partial<Record<GrantScope, string>> };
 export const GRANT_CLIENTS: Readonly<Record<string, GrantClient>> = {
   scents: {
     name: "Scents",
-    scope: "read",
+    scopes: ["read", "send"],
     callbacks: [
       "https://scents.bugmole.com/api/outreach/missive/callback",
       "https://bugmole-scents-staging.stevetran-dev.workers.dev/api/outreach/missive/callback",
     ],
-    does: "import the outreach mail you send and the replies and bounces that come back",
+    does: {
+      read: "import the outreach mail you send and the replies and bounces that come back",
+      send: "send the outreach emails approved in Scents, and import the replies and bounces that come back",
+    },
   },
 };
 const CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
@@ -67,6 +73,10 @@ const CODE_PURPOSE = "api-token-code";
 /** The code's own encryption key (session.ts encrypt), never the refresh cookie's. */
 const CODE_KEY = "missive-grant-code";
 type Code = { purpose: string; client: string; callback: string; challenge: string; token: string; scope: ApiTokenScope; exp: number };
+
+/** The scope a link asked for, when the client may have it: "read" when it doesn't say; null when it isn't allowed. */
+export const clientScope = (client: GrantClient, scope: unknown): GrantScope | null =>
+  scope === undefined ? "read" : (client.scopes.find((s) => s === scope) ?? null);
 
 /** The client and its callback when the callback is exactly one of the client's own, else null. */
 export function clientCallback(clientId: unknown, callback: unknown): { id: string; client: GrantClient; callback: string } | null {
@@ -94,7 +104,7 @@ const DEFAULT_APP = "Arcana";
 const GRANT_MINUTES = 10;
 const PURPOSE = "api-token-grant";
 
-type Grant = { purpose: string; userId: string; callback: string; state: string; name: string; exp: number; client?: string; challenge?: string };
+type Grant = { purpose: string; userId: string; callback: string; state: string; name: string; exp: number; client?: string; challenge?: string; scope?: GrantScope };
 
 /** The callback when it is Arcana's own loopback listener, else null. */
 export function arcanaCallback(callback: unknown): string | null {
@@ -152,10 +162,11 @@ export class ApiTokenGrantController {
     @Query("client") clientId?: string,
     @Query("code_challenge") challenge?: string,
     @Query("code_challenge_method") challengeMethod?: string,
+    @Query("scope") rawScope?: string,
   ): void {
     const nonce = randomBytes(16).toString("base64");
     noStore(res, nonce);
-    if (clientId !== undefined) return this.askForClient(res, nonce, clientId, rawCallback, state, challenge, challengeMethod);
+    if (clientId !== undefined) return this.askForClient(res, nonce, clientId, rawCallback, state, challenge, challengeMethod, rawScope);
     const callback = arcanaCallback(rawCallback);
     const app = rawApp && APP.test(rawApp) ? rawApp : DEFAULT_APP;
     const name = CreateApiTokenRequestSchema.safeParse({ name: rawName ?? app });
@@ -193,25 +204,26 @@ document.getElementById("allow").onclick = async function () {
   }
 
   /** The confirmation page for a web app in GRANT_CLIENTS. */
-  private askForClient(res: Response, nonce: string, clientId: string, rawCallback?: string, state?: string, challenge?: string, method?: string): void {
+  private askForClient(res: Response, nonce: string, clientId: string, rawCallback?: string, state?: string, challenge?: string, method?: string, rawScope?: string): void {
     const found = clientCallback(clientId, rawCallback);
-    if (!found || !validState(state) || method !== "S256" || typeof challenge !== "string" || !CHALLENGE.test(challenge)) {
+    const scope = found ? clientScope(found.client, rawScope) : null;
+    if (!found || !scope || !validState(state) || method !== "S256" || typeof challenge !== "string" || !CHALLENGE.test(challenge)) {
       res.status(400).type("html").send(page("Invalid request", "<h1>This link is not valid</h1><p>Start again from the app that opened it.</p>", nonce));
       return;
     }
     const user = requireSessionUser();
     const { client, callback } = found;
     const grant: Grant = {
-      purpose: PURPOSE, userId: user.id, callback, state, name: client.name, exp: Date.now() + GRANT_MINUTES * 60_000, client: found.id, challenge,
+      purpose: PURPOSE, userId: user.id, callback, state, name: client.name, exp: Date.now() + GRANT_MINUTES * 60_000, client: found.id, challenge, scope,
     };
     const host = new URL(callback).host;
     const cancel = clientRedirect(callback, state, { error: "access_denied" });
     const grantJs = JSON.stringify(seal(grant)).replace(/</g, "\\u003c");
-    const what = client.scope === "read"
+    const what = scope === "read"
       ? "It can search and read your mail, and nothing else: it can't send, move, delete or change anything."
-      : "It can read and act on your mail as you.";
-    res.type("html").send(page(`Allow ${client.name}?`, `<h1>Allow ${esc(client.name)} to ${client.scope === "read" ? "read" : "use"} your Missive mail?</h1>
-<p><b>${esc(client.name)}</b> at <b>${esc(host)}</b> wants a personal API token named <b>${esc(client.name)}</b> for <b>${esc(user.email)}</b>, to ${esc(client.does)}.</p>
+      : "It can search and read your mail, and send new emails as you from your addresses, to one person at a time. It can't move, delete or change your mail.";
+    res.type("html").send(page(`Allow ${client.name}?`, `<h1>Allow ${esc(client.name)} to ${scope === "read" ? "read your Missive mail" : "read your Missive mail and send email as you"}?</h1>
+<p><b>${esc(client.name)}</b> at <b>${esc(host)}</b> wants a personal API token named <b>${esc(client.name)}</b> for <b>${esc(user.email)}</b>, to ${esc(client.does[scope] ?? "")}.</p>
 <p>${what} It works until you disconnect Missive in ${esc(client.name)} or revoke it in Settings &rarr; API tokens. Only allow it if you just clicked Connect Missive in ${esc(client.name)}.</p>
 <div class="row"><a class="btn" id="deny" href="${esc(cancel)}">Deny</a><button class="primary" id="allow">Allow</button></div>
 <p id="m"></p>
@@ -246,9 +258,11 @@ document.getElementById("allow").onclick = async function () {
       if (grant.purpose !== PURPOSE || grant.userId !== user.id || !found || !validState(grant.state) || !grant.challenge || !CHALLENGE.test(grant.challenge)) {
         throw new BadRequestException("Invalid grant");
       }
-      const { token } = await this.tokens.create(found.client.name, found.client.scope);
+      const scope = clientScope(found.client, grant.scope);
+      if (!scope) throw new BadRequestException("Invalid grant");
+      const { token } = await this.tokens.create(found.client.name, scope);
       const code: Code = {
-        purpose: CODE_PURPOSE, client: found.id, callback: found.callback, challenge: grant.challenge, token, scope: found.client.scope,
+        purpose: CODE_PURPOSE, client: found.id, callback: found.callback, challenge: grant.challenge, token, scope,
         exp: Date.now() + CODE_MINUTES * 60_000,
       };
       return { redirect: clientRedirect(found.callback, grant.state, { code: encrypt(code, CODE_KEY) }) };
