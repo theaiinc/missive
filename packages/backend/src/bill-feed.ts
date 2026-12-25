@@ -5,7 +5,10 @@
  * docs/bills-to-review.md). The service that sends them is bill-feed.service.ts.
  *
  * Off unless all of these are set (backend env):
- *   BILL_FEED_ACCOUNTS               mailbox addresses whose mail is looked at (comma separated)
+ *   BILL_FEED_ACCOUNTS               mailboxes whose bill-like mail is sent (comma separated)
+ *   BILL_FEED_PROVIDER_ACCOUNTS      mailboxes that also get personal mail: only bill-like mail
+ *                                    from a known provider (PROVIDER_DOMAINS) is sent from these
+ * (at least one of the two lists)
  *   BOOKKEEPER_URL                   e.g. https://bookkeeper.theaiinc.com
  *   BOOKKEEPER_BILLS_CLIENT_ID       an Aegis client-credentials client Bookkeeper allows to send bills
  *   BOOKKEEPER_BILLS_CLIENT_SECRET
@@ -19,6 +22,8 @@ type Env = Record<string, string | undefined>;
 
 export interface BillFeedConfig {
   accounts: Set<string>;
+  /** Mailboxes where only bill-like mail from a known provider counts. */
+  providerAccounts: Set<string>;
   bookkeeperUrl: string;
   issuer: string;
   clientId: string;
@@ -28,19 +33,23 @@ export interface BillFeedConfig {
 }
 
 export function billFeedConfig(env: Env = process.env): BillFeedConfig | null {
-  const accounts = new Set(
-    (env.BILL_FEED_ACCOUNTS ?? "")
-      .split(",")
-      .map((a) => a.trim().toLowerCase())
-      .filter(Boolean)
-  );
+  const list = (raw: string | undefined) =>
+    new Set(
+      (raw ?? "")
+        .split(",")
+        .map((a) => a.trim().toLowerCase())
+        .filter(Boolean)
+    );
+  const accounts = list(env.BILL_FEED_ACCOUNTS);
+  const providerAccounts = list(env.BILL_FEED_PROVIDER_ACCOUNTS);
   const url = env.BOOKKEEPER_URL?.trim().replace(/\/+$/, "");
   const clientId = env.BOOKKEEPER_BILLS_CLIENT_ID?.trim();
   const clientSecret = env.BOOKKEEPER_BILLS_CLIENT_SECRET;
-  if (!accounts.size || !url?.startsWith("https://") || !clientId || !clientSecret) return null;
+  if ((!accounts.size && !providerAccounts.size) || !url?.startsWith("https://") || !clientId || !clientSecret) return null;
   const days = Number(env.BILL_FEED_SINCE_DAYS ?? 14);
   return {
     accounts,
+    providerAccounts,
     bookkeeperUrl: url,
     issuer: (env.AEGIS_ISSUER ?? "https://id.theaiinc.com").replace(/\/+$/, ""),
     clientId,
@@ -210,3 +219,27 @@ export function billCandidate(mail: {
     ...(reference ? { reference } : {}),
   };
 }
+
+/**
+ * Whether one email goes to Bookkeeper: bill-like mail of a BILL_FEED_ACCOUNTS
+ * mailbox, or bill-like mail from a known provider in a BILL_FEED_PROVIDER_ACCOUNTS
+ * mailbox (one that also gets personal receipts: rides, flights, shopping).
+ */
+export function shouldSend(
+  config: Pick<BillFeedConfig, "accounts" | "providerAccounts">,
+  mail: { accountEmail?: string | null; subject?: string | null; senderAddress?: string | null; classification?: string | null }
+): boolean {
+  const account = String(mail.accountEmail ?? "").trim().toLowerCase();
+  const inAccounts = config.accounts.has(account);
+  const inProviderAccounts = config.providerAccounts.has(account);
+  if (!inAccounts && !inProviderAccounts) return false;
+  if (!isBillLike(mail)) return false;
+  return inAccounts || providerGuess(mail.senderAddress ?? "", mail.subject ?? "") !== undefined;
+}
+
+/**
+ * Bumped when the rules above change: mail skipped under older rules is looked
+ * at again (bill_feed.rules), so a mailbox or sender added later is caught
+ * back to BILL_FEED_SINCE_DAYS.
+ */
+export const BILL_FEED_RULES = 2;

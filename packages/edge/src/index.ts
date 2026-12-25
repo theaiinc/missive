@@ -81,6 +81,8 @@ export interface Env extends AiEnv {
   [secret: `RULE_WEBHOOK_SECRET_${string}`]: string | undefined;
   /** Bill feed to Bookkeeper's "Bills to review" (backend bill-feed.ts): off unless all four are set. */
   BILL_FEED_ACCOUNTS?: string;
+  BILL_FEED_PROVIDER_ACCOUNTS?: string;
+  BILL_FEED_SINCE_DAYS?: string;
   BOOKKEEPER_URL?: string;
   BOOKKEEPER_BILLS_CLIENT_ID?: string;
   BOOKKEEPER_BILLS_CLIENT_SECRET?: string;
@@ -160,6 +162,8 @@ export class MissiveApi extends Container<Env> {
       ...prefixedSecrets(env, "RULE_WEBHOOK_SECRET_"),
       // Bill feed to Bookkeeper (bill-feed.ts).
       BILL_FEED_ACCOUNTS: env.BILL_FEED_ACCOUNTS ?? "",
+      BILL_FEED_PROVIDER_ACCOUNTS: env.BILL_FEED_PROVIDER_ACCOUNTS ?? "",
+      BILL_FEED_SINCE_DAYS: env.BILL_FEED_SINCE_DAYS ?? "",
       BOOKKEEPER_URL: env.BOOKKEEPER_URL ?? "",
       BOOKKEEPER_BILLS_CLIENT_ID: env.BOOKKEEPER_BILLS_CLIENT_ID ?? "",
       BOOKKEEPER_BILLS_CLIENT_SECRET: env.BOOKKEEPER_BILLS_CLIENT_SECRET ?? "",

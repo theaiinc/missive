@@ -5,7 +5,9 @@ import {
   billCandidate,
   billFeedConfig,
   billReference,
+  BILL_FEED_RULES,
   isBillLike,
+  shouldSend,
   plainText,
   providerGuess,
 } from "../bill-feed";
@@ -120,6 +122,28 @@ describe("what is read from a bill", () => {
   });
 });
 
+describe("which mailboxes", () => {
+  const config = { accounts: new Set(["steve.tran@theaiinc.com"]), providerAccounts: new Set(["stevetran.dev@gmail.com"]) };
+  it("sends bill-like mail of the work mailbox, and only providers' bills from the personal one", () => {
+    expect(shouldSend(config, { accountEmail: "Steve.Tran@theaiinc.com", subject: "Your receipt", senderAddress: "shop@example.com" })).toBe(true);
+    // The personal mailbox: Cloudflare, Neon and Anthropic bill it…
+    expect(shouldSend(config, { accountEmail: "stevetran.dev@gmail.com", subject: "[Action required] Payment failed for invoice #IN-96144073", senderAddress: "noreply@notify.cloudflare.com" })).toBe(true);
+    expect(shouldSend(config, { accountEmail: "stevetran.dev@gmail.com", subject: "A failed $111.11 payment to Anthropic, PBC was unsuccessful", senderAddress: "failed-payments@mail.anthropic.com" })).toBe(true);
+    expect(shouldSend(config, { accountEmail: "stevetran.dev@gmail.com", subject: "Payment received for Neon, LLC invoice (#HQCGVG-00003)", senderAddress: "noreply@ar.neon.tech" })).toBe(true);
+    // …but rides, flights and shopping there are personal.
+    expect(shouldSend(config, { accountEmail: "stevetran.dev@gmail.com", subject: "Your Grab E-Receipt", senderAddress: "no-reply@grab.com" })).toBe(false);
+    expect(shouldSend(config, { accountEmail: "stevetran.dev@gmail.com", subject: "Payment Successful for Flight Booking", senderAddress: "booking@traveloka.com" })).toBe(false);
+    // A provider's newsletter is still not a bill.
+    expect(shouldSend(config, { accountEmail: "stevetran.dev@gmail.com", subject: "What's new in Neon", senderAddress: "changelog@neon.tech" })).toBe(false);
+    // Another mailbox: nothing.
+    expect(shouldSend(config, { accountEmail: "info@valefront.com", subject: "Invoice INV-1", senderAddress: "billing@cloudflare.com" })).toBe(false);
+  });
+
+  it("works with only the provider list", () => {
+    expect(billFeedConfig({ BILL_FEED_PROVIDER_ACCOUNTS: "stevetran.dev@gmail.com", BOOKKEEPER_URL: "https://bk", BOOKKEEPER_BILLS_CLIENT_ID: "c", BOOKKEEPER_BILLS_CLIENT_SECRET: "s" })?.providerAccounts).toEqual(new Set(["stevetran.dev@gmail.com"]));
+  });
+});
+
 describe("BillFeedService", () => {
   const config = billFeedConfig({
     BILL_FEED_ACCOUNTS: "steve@theaiinc.com",
@@ -147,7 +171,12 @@ describe("BillFeedService", () => {
     const marks: unknown[][] = [];
     const pg = {
       query: vi.fn(async (sql: string, params: unknown[]) => {
-        if (sql.includes("FROM missives")) return { rows };
+        if (sql.includes("FROM missives")) {
+          // Mail skipped under older rules is looked at again.
+          expect(sql).toContain("b.rules < $3");
+          expect(params[2]).toBe(BILL_FEED_RULES);
+          return { rows };
+        }
         marks.push(params);
         return { rows: [] };
       }),
