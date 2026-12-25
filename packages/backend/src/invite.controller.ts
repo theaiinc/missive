@@ -3,7 +3,7 @@ import type { Request, Response } from "express";
 import { timingSafeEqual } from "node:crypto";
 import { UsersService } from "./users.service";
 import { localPartProblem } from "./mailbox-claim";
-import { extraSites, mainSite } from "./auth/sites";
+import { siteForDomain } from "./auth/sites";
 import { INVITE_COOKIE, cookie, seal } from "./auth/session";
 import { currentUser } from "./request-context";
 import { AdminAccess } from "./admin.controller";
@@ -59,7 +59,7 @@ export class InviteController {
     const invite = await this.users.createInvite(address, displayName, days);
     if (!invite) throw new ConflictException("That address already has a mailbox, or its domain isn't hosted here");
     // The link goes to the site for that domain (mail.bugmole.com for bugmole.com), else the main one.
-    const site = extraSites().find((s) => s.host.endsWith(`.${domain}`) || s.host === domain) ?? mainSite();
+    const site = siteForDomain(domain);
     return { address, url: `${site.appUrl}/auth/join?token=${invite.token}`, expiresAt: invite.expiresAt.toISOString() };
   }
 

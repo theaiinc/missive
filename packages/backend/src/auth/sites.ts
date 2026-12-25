@@ -40,6 +40,12 @@ export function extraSites(env: NodeJS.ProcessEnv = process.env): Site[] {
     });
 }
 
+/** The site people with an address at this domain sign in at: mail.bugmole.com for bugmole.com, else the main one. */
+export function siteForDomain(domain: string, env: NodeJS.ProcessEnv = process.env): Site {
+  const d = domain.toLowerCase();
+  return extraSites(env).find((s) => s.host === d || s.host.endsWith(`.${d}`)) ?? mainSite(env);
+}
+
 /**
  * The site a request came in on. The Worker sets x-missive-host from the URL
  * it was called at (replacing anything the browser sent); a host that isn't

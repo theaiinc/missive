@@ -9,7 +9,7 @@ import {
   seal, unseal, encrypt, readCookie, cookie, randomToken, pkceChallenge, type Session, type SavedRefresh,
 } from "./session";
 import { issuer, verifyIdToken } from "./oidc";
-import { siteFor, type Site } from "./sites";
+import { siteFor, siteForDomain, type Site } from "./sites";
 import { syncSignIn, type IdClaimsWithIdentity } from "./refresh";
 import { mintDesktopCode, redeemDesktopCode, returnToAppPage } from "./desktop-handoff";
 
@@ -57,6 +57,23 @@ const tryAgain = (req: Request, extra = "") => {
 /** Only same-app paths, so the sign-in can't be used as an open redirect. */
 const safeReturn = (value: unknown) =>
   typeof value === "string" && value.startsWith("/") && !value.startsWith("//") ? value : "/";
+
+const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+/**
+ * The address already has a Missive account under another Aegis account. Usually
+ * the person is at the wrong address: nhi@bugmole.com signs in at
+ * mail.bugmole.com, not missive.theaiinc.com. Send them there, on to the page
+ * they wanted (e.g. an app's "Allow" page), instead of leaving them stuck.
+ */
+export function refusedPage(email: string, site: Site, returnTo: string, retry: string): string {
+  const who = escapeHtml(email);
+  const home = siteForDomain(email.split("@")[1] ?? "");
+  const other = `<a href="${escapeHtml(retry)}">Try again</a> or <a href="/auth/logout">use another account</a>.`;
+  if (home.host === site.host) return `<p>${who} is already linked to another Aegis account. ${other}</p>`;
+  const href = `${home.appUrl}/auth/login?${new URLSearchParams({ returnTo: safeReturn(returnTo) })}`;
+  return `<p>${who} signs in to Missive at ${escapeHtml(home.host)}. <a href="${escapeHtml(href)}">Continue at ${escapeHtml(home.host)}</a></p><p>Not you? ${other}</p>`;
+}
 
 @Controller()
 export class AuthController {
@@ -140,7 +157,7 @@ export class AuthController {
     try {
       user = await syncSignIn(this.users, site.clientId, claims as IdClaimsWithIdentity);
     } catch {
-      return res.status(403).type("html").send(`<p>${claims.email.replace(/[<>&"]/g, "")} is already linked to another Aegis account.</p>`);
+      return res.status(403).type("html").send(refusedPage(claims.email, site, saved.returnTo, tryAgain(req, "prompt=login")));
     }
     // Came in through a mailbox invitation: that address is theirs now (once).
     const invite = unseal<{ token: string; exp: number }>(readCookie(req.headers.cookie, INVITE_COOKIE));
