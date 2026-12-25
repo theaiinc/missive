@@ -8,6 +8,8 @@ export type RequestUser = {
   name?: string;
   /** How the request signed in: the browser session, a personal API token, or an Aegis access token (see AuthMiddleware). */
   via?: "session" | "token" | "aegis";
+  /** With via "token": what the token may do (auth/api-tokens.ts). */
+  tokenScope?: "full" | "read" | "send";
 };
 
 const storage = new AsyncLocalStorage<RequestUser>();

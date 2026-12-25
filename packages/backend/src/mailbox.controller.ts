@@ -7,7 +7,7 @@ import { GmailSendError, GmailSendService } from "./gmail-send.service";
 import type { IncomingAttachment } from "./storage/storage.service";
 import { UsersService } from "./users.service";
 import { GroupsService } from "./groups.service";
-import { requireUser, runAsUser } from "./request-context";
+import { currentUser, requireUser, runAsUser } from "./request-context";
 import { localPartProblem, normalizeLocalPart } from "./mailbox-claim";
 import { IMAGE_BUILD_ID, SETTINGS_BUILD_ID } from "./build-id";
 
@@ -123,6 +123,10 @@ export class MailboxController {
     if (!subject) problems.push("Add a subject.");
     if (!text.trim()) problems.push("Write a message.");
     const attachments = parseAttachments(body.attachments, problems);
+    // A connected app's token (Scents): one new email to one person, nothing hidden in it.
+    if (currentUser()?.tokenScope === "send" && (to.length + cc.length + bcc.length > 1 || attachments.length || body.replyTo !== undefined || body.readReceipt === true)) {
+      throw new ForbiddenException("This token can only send a new email to one person, without files");
+    }
     if (problems.length) throw new BadRequestException(problems.join(" "));
     // From a connected Gmail account: through Gmail, in the original's Gmail thread.
     if (await this.gmail.account(body.from as string)) {

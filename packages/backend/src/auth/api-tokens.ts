@@ -20,8 +20,11 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  * What a token may do: "full", as its owner (but not the session-only routes),
  * or "read": only the read routes an Aegis missive:read token has
  * (aegis-bearer.ts), and revoking itself. Migration 040_api_token_scope.sql.
+ * "send" is "read" and sending a new email to one person (migration 043).
  */
-export type ApiTokenScope = "full" | "read";
+export type ApiTokenScope = "full" | "read" | "send";
+/** A stored scope; one this build doesn't know gets the least, never "full". */
+const scopeOf = (v: unknown): ApiTokenScope => (v === "full" || v === "send" ? v : "read");
 export type TokenOwner = { userId: string; scope: ApiTokenScope };
 
 export const generateApiToken = () => `${TOKEN_PREFIX}${randomBytes(32).toString("base64url")}`;
@@ -84,7 +87,7 @@ export class ApiTokensService {
     const row = rows[0];
     if (!row) return null;
     this.touch(row.id);
-    return { userId: row.user_id, scope: row.scope === "read" ? "read" : "full" };
+    return { userId: row.user_id, scope: scopeOf(row.scope) };
   }
 
   /** The token's owner, or null (see ownerOf). */

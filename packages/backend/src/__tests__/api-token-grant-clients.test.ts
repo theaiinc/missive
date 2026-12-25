@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { BadRequestException, NotFoundException } from "@nestjs/common";
 import { createHash } from "node:crypto";
-import { ApiTokenGrantController, GRANT_CLIENTS, clientCallback, clientRedirect } from "../auth/api-token-grant";
+import { ApiTokenGrantController, GRANT_CLIENTS, clientCallback, clientRedirect, clientScope } from "../auth/api-token-grant";
 import { ApiTokenSelfController, ApiTokensService } from "../auth/api-tokens";
-import { AuthMiddleware, readTokenAllowed } from "../auth/auth.middleware";
+import { AuthMiddleware, readTokenAllowed, sendTokenAllowed } from "../auth/auth.middleware";
 import { decrypt, encrypt } from "../auth/session";
 import { currentUser, runAsUser, type RequestUser } from "../request-context";
+import { MailboxController } from "../mailbox.controller";
 
 // Web apps connecting Missive through the grant page (GRANT_CLIENTS): Scents' "Connect Missive" button.
 const ALICE: RequestUser = { id: "11111111-1111-4111-8111-111111111111", email: "alice@example.com", name: "Alice" };
@@ -49,9 +50,9 @@ function fakeRes() {
 }
 
 const grantFrom = (html: string) => JSON.parse(/grant: ("[^"]+")/.exec(html)![1]!) as string;
-const ask = (controller: ApiTokenGrantController, callback = PROD, state: string | undefined = STATE, challenge: string | undefined = CHALLENGE, method: string | undefined = "S256", client = "scents", user = ALICE) => {
+const ask = (controller: ApiTokenGrantController, callback = PROD, state: string | undefined = STATE, challenge: string | undefined = CHALLENGE, method: string | undefined = "S256", client = "scents", user = ALICE, scope?: string) => {
   const { res, out } = fakeRes();
-  asSession(() => controller.ask(res, callback, state, "Evil", "Evil", client, challenge, method), user);
+  asSession(() => controller.ask(res, callback, state, "Evil", "Evil", client, challenge, method, scope), user);
   return out;
 };
 const sameOrigin = { headers: { "sec-fetch-site": "same-origin" } } as any;
@@ -84,8 +85,13 @@ describe("clientCallback", () => {
     }
   });
 
-  it("gives Scents a read-only token", () => {
-    expect(GRANT_CLIENTS.scents).toMatchObject({ name: "Scents", scope: "read" });
+  it("lets Scents ask to read or to send, reads by default, and never gives full access", () => {
+    const scents = GRANT_CLIENTS.scents!;
+    expect(scents).toMatchObject({ name: "Scents", scopes: ["read", "send"] });
+    expect(clientScope(scents, undefined)).toBe("read");
+    expect(clientScope(scents, "send")).toBe("send");
+    for (const bad of ["full", "", "admin", ["send"], null]) expect(clientScope(scents, bad), String(bad)).toBeNull();
+    expect(clientScope({ ...scents, scopes: ["read"] }, "send")).toBeNull();
   });
 });
 
@@ -225,5 +231,50 @@ describe("read-only tokens and revoking", () => {
     expect(revokeToken).toHaveBeenCalledWith(TOKEN);
     await expect(runAsUser({ ...ALICE, via: "token" }, () => controller.revokeSelf(req(`msv_${"C".repeat(43)}`)))).rejects.toBeInstanceOf(NotFoundException);
     await expect(runAsUser({ ...ALICE, via: "session" }, () => controller.revokeSelf({ headers: {} } as any))).rejects.toBeInstanceOf(BadRequestException);
+  });
+});
+
+describe("the send scope", () => {
+  const page = (scope?: string) => ask(setup().controller, PROD, STATE, CHALLENGE, "S256", "scents", ALICE, scope);
+
+  it("says on the page that the app can send, and refuses a scope it can't have", () => {
+    const out = page("send");
+    expect(out.status).toBe(200);
+    expect(out.body).toContain("read your Missive mail and send email as you?");
+    expect(out.body).toContain("to one person at a time");
+    expect(out.body).not.toContain("can't send");
+    for (const bad of ["full", "admin", ""]) expect(page(bad).status, bad).toBe(400);
+  });
+
+  it("makes the token with the scope the page showed", async () => {
+    const { controller, created } = setup();
+    const { redirect } = await asSession(() => controller.allow(sameOrigin, { grant: grantFrom(ask(controller, PROD, STATE, CHALLENGE, "S256", "scents", ALICE, "send").body) }));
+    expect(created).toEqual([{ name: "Scents", scope: "send", userId: ALICE.id }]);
+    const code = new URL(redirect).searchParams.get("code")!;
+    expect(controller.exchange({ client_id: "scents", code, code_verifier: VERIFIER, redirect_uri: PROD })).toMatchObject({ scope: "send" });
+  });
+
+  it("allows reading, sending and revoking itself, nothing else", () => {
+    expect(sendTokenAllowed("GET", "/api/v1/search")).toBe(true);
+    expect(sendTokenAllowed("POST", "/api/v1/send")).toBe(true);
+    expect(sendTokenAllowed("DELETE", "/api/v1/token")).toBe(true);
+    for (const [m, p] of [["POST", "/api/v1/send/x"], ["GET", "/api/v1/send"], ["POST", "/api/v1/reply"], ["DELETE", "/api/v1/missive/1"], ["POST", "/api/v1/api-tokens"], ["POST", "/api/v1/mailboxes"]] as const) {
+      expect(sendTokenAllowed(m, p), `${m} ${p}`).toBe(false);
+    }
+    expect(readTokenAllowed("POST", "/api/v1/send")).toBe(false);
+  });
+
+  it("sends to one person, with no copies, files, reply or read receipt; other sign-ins aren't limited", async () => {
+    const sent: unknown[] = [];
+    const mail = { send: vi.fn(async (m: unknown) => (sent.push(m), { id: "m1", threadId: "t1" })) };
+    const mailbox = new MailboxController(mail as any, {} as any, {} as any, { account: async () => null } as any);
+    const base = { from: "alice@mail.example.com", to: ["lan@acme.io"], subject: "Hi", html: "<p>Hello <strong>there</strong></p>" };
+    const as = (tokenScope: RequestUser["tokenScope"], body: Record<string, unknown>) => runAsUser({ ...ALICE, via: "token", tokenScope }, () => mailbox.send(body));
+    await expect(as("send", base)).resolves.toEqual({ id: "m1", threadId: "t1" });
+    for (const extra of [{ to: ["a@x.io", "b@x.io"] }, { cc: ["b@x.io"] }, { bcc: ["b@x.io"] }, { replyTo: "m0" }, { readReceipt: true }, { attachments: [{ filename: "a.txt", mimeType: "text/plain", content: "YQ==" }] }]) {
+      await expect(as("send", { ...base, ...extra }), JSON.stringify(extra)).rejects.toThrow("one person");
+    }
+    expect(sent).toHaveLength(1);
+    await expect(as("full", { ...base, cc: ["b@x.io"] })).resolves.toBeTruthy();
   });
 });

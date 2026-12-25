@@ -22,6 +22,10 @@ const SIGN_IN_REQUIRED = { error: "Sign in required", signIn: "/auth/login" };
 export const readTokenAllowed = (method: string, path: string) =>
   aegisTokenAllowed(method, path, [AEGIS_API_SCOPE]) || (method === "DELETE" && path === SELF_REVOKE_PATH);
 
+/** What a "send" token may do: what a read-only one may, and send a new email (mailbox.controller.ts keeps it to one person, no files). */
+export const sendTokenAllowed = (method: string, path: string) =>
+  readTokenAllowed(method, path) || (method === "POST" && path === "/api/v1/send");
+
 /** Pages a browser opens directly (api-token-grant.ts): signed out, sign in and come back instead of a 401. */
 const SIGN_IN_PAGES = [/^\/api\/v1\/api-tokens\/grant$/];
 
@@ -84,7 +88,11 @@ export class AuthMiddleware implements NestMiddleware {
         res.status(403).json({ error: "This token can only read mail" });
         return;
       }
-      return runAsUser({ ...owner, via: "token" }, () => next());
+      if (token!.scope === "send" && !sendTokenAllowed(req.method, path)) {
+        res.status(403).json({ error: "This token can only read mail and send new email" });
+        return;
+      }
+      return runAsUser({ ...owner, via: "token", tokenScope: token!.scope }, () => next());
     }
     if (bearer && looksLikeJwt(bearer)) {
       if (!aegisTokenAllowed(req.method, path, [AEGIS_API_SCOPE, AEGIS_SEND_SCOPE])) {
