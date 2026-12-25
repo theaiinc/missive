@@ -1,18 +1,19 @@
 import { Injectable, Logger } from "@nestjs/common";
-import { billCandidate, billFeedConfig, isBillLike, type BillFeedConfig } from "./bill-feed";
+import { BILL_FEED_RULES, billCandidate, billFeedConfig, shouldSend, type BillFeedConfig } from "./bill-feed";
 import { safeError } from "./log-safe";
 import { openRows } from "./storage/content-crypto";
 import { PostgresService } from "./storage/postgres.service";
 
 /** Mail looked at per run (per user). */
-const BATCH = 200;
+const BATCH = 500;
 /** A bill Bookkeeper keeps refusing is given up after this many tries (and logged). */
 const MAX_ATTEMPTS = 10;
 
 type Token = { value: string; expiresAt: number };
 
 /**
- * Sends bill-like mail of the BILL_FEED_ACCOUNTS mailboxes to Bookkeeper's
+ * Sends bill-like mail of the BILL_FEED_ACCOUNTS (and, from known providers,
+ * BILL_FEED_PROVIDER_ACCOUNTS) mailboxes to Bookkeeper's
  * "Bills to review" (bill-feed.ts). Runs with the scheduler's slow work, after
  * the organizer, as each user; each email is looked at once (table bill_feed).
  */
@@ -36,17 +37,19 @@ export class BillFeedService {
          LEFT JOIN bill_feed b ON b.owner_id = m.owner_id AND b.missive_id = m.id
         WHERE m.channel = 'email' AND m.direction <> 'outbound'
           AND m.received_at >= NOW() - make_interval(days => $1::int)
-          AND (b.missive_id IS NULL OR b.status = 'pending')
+          AND (b.missive_id IS NULL OR b.status = 'pending' OR (b.status = 'skipped' AND b.rules < $3))
         ORDER BY m.received_at
         LIMIT $2`,
-      [config.sinceDays, BATCH]
+      [config.sinceDays, BATCH, BILL_FEED_RULES]
     );
     if (!rows.length) return counts;
     for (const mail of await openRows("missives", rows)) {
-      const account = String(mail.account_email ?? "").trim().toLowerCase();
-      const bill =
-        config.accounts.has(account) &&
-        isBillLike({ subject: mail.subject, senderAddress: mail.sender_address, classification: mail.classification });
+      const bill = shouldSend(config, {
+        accountEmail: mail.account_email,
+        subject: mail.subject,
+        senderAddress: mail.sender_address,
+        classification: mail.classification,
+      });
       if (!bill) {
         await this.mark(mail.id, "skipped", 0, null);
         counts.skipped++;
@@ -82,11 +85,11 @@ export class BillFeedService {
 
   private async mark(missiveId: string, status: string, attempts: number, error: string | null) {
     await this.pg.query(
-      `INSERT INTO bill_feed (missive_id, status, attempts, last_error, sent_at)
-       VALUES ($1, $2, $3, $4, CASE WHEN $2 = 'sent' THEN NOW() END)
-       ON CONFLICT (owner_id, missive_id) DO UPDATE SET status = $2, attempts = $3, last_error = $4,
+      `INSERT INTO bill_feed (missive_id, status, attempts, last_error, sent_at, rules)
+       VALUES ($1, $2, $3, $4, CASE WHEN $2 = 'sent' THEN NOW() END, $5)
+       ON CONFLICT (owner_id, missive_id) DO UPDATE SET status = $2, attempts = $3, last_error = $4, rules = $5,
          sent_at = CASE WHEN $2 = 'sent' THEN NOW() ELSE bill_feed.sent_at END, updated_at = NOW()`,
-      [missiveId, status, attempts, error]
+      [missiveId, status, attempts, error, BILL_FEED_RULES]
     );
   }
 
