@@ -63,23 +63,28 @@ export function cookie(name: string, value: string, maxAgeSeconds: number): stri
   return `${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${secure}`;
 }
 
-/** AES-256-GCM under a key derived from SESSION_SECRET, for a cookie that holds a credential. */
-const encryptionKey = () => createHash("sha256").update(`missive-refresh:${secret()}`).digest();
+/**
+ * AES-256-GCM under a key derived from SESSION_SECRET, for a value that holds a
+ * credential: the refresh cookie, or a grant's one-time code (api-token-grant.ts).
+ * `use` picks a separate key, so one kind can never be read as the other.
+ */
+const encryptionKey = (use: string) => createHash("sha256").update(`${use}:${secret()}`).digest();
+const REFRESH_USE = "missive-refresh";
 
-export function encrypt(value: { exp: number }): string {
+export function encrypt(value: { exp: number }, use = REFRESH_USE): string {
   const iv = randomBytes(12);
-  const c = createCipheriv("aes-256-gcm", encryptionKey(), iv);
+  const c = createCipheriv("aes-256-gcm", encryptionKey(use), iv);
   const body = Buffer.concat([c.update(JSON.stringify(value), "utf8"), c.final()]);
   return [iv, c.getAuthTag(), body].map(b64url).join(".");
 }
 
 /** The value if it decrypts, authenticates and `exp` hasn't passed. */
-export function decrypt<T extends { exp: number }>(token: string | undefined): T | null {
+export function decrypt<T extends { exp: number }>(token: string | undefined, use = REFRESH_USE): T | null {
   if (!token) return null;
   const [iv, tag, body] = token.split(".").map((p) => Buffer.from(p ?? "", "base64url"));
   if (!iv?.length || !tag?.length || !body) return null;
   try {
-    const d = createDecipheriv("aes-256-gcm", encryptionKey(), iv);
+    const d = createDecipheriv("aes-256-gcm", encryptionKey(use), iv);
     d.setAuthTag(tag);
     const value = JSON.parse(Buffer.concat([d.update(body), d.final()]).toString("utf8")) as T;
     return typeof value.exp === "number" && value.exp > Date.now() ? value : null;

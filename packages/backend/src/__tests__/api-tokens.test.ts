@@ -7,7 +7,7 @@ import { currentUser, runAsUser, type RequestUser } from "../request-context";
 
 const ALICE: RequestUser = { id: "11111111-1111-4111-8111-111111111111", email: "alice@example.com", name: "Alice" };
 
-type Row = { id: string; user_id: string; name: string; token_hash: string; prefix: string; created_at: Date; last_used_at: Date | null; revoked_at: Date | null };
+type Row = { id: string; user_id: string; name: string; token_hash: string; prefix: string; created_at: Date; last_used_at: Date | null; revoked_at: Date | null; scope: string };
 
 /**
  * A tiny in-memory api_tokens table. `query` is the row-level-security path
@@ -25,7 +25,7 @@ function fakePg() {
       if (text.startsWith("INSERT INTO api_tokens")) {
         const row: Row = {
           id: `00000000-0000-4000-8000-${String(++n).padStart(12, "0")}`, user_id: currentUser()!.id, name: params[0],
-          token_hash: params[1], prefix: params[2], created_at: new Date(), last_used_at: null, revoked_at: null,
+          token_hash: params[1], prefix: params[2], scope: params[3] ?? "full", created_at: new Date(), last_used_at: null, revoked_at: null,
         };
         rows.push(row);
         return { rows: [{ id: row.id, name: row.name, prefix: row.prefix, created_at: row.created_at }], rowCount: 1 };
@@ -33,13 +33,18 @@ function fakePg() {
       if (text.startsWith("SELECT id, name, prefix, created_at, last_used_at FROM api_tokens")) {
         return { rows: rows.filter((r) => mine(r) && !r.revoked_at).map(({ id, name, prefix, created_at, last_used_at }) => ({ id, name, prefix, created_at, last_used_at })) };
       }
+      if (text.startsWith("UPDATE api_tokens SET revoked_at") && text.includes("token_hash")) {
+        const hit = rows.filter((r) => mine(r) && r.token_hash === params[0] && !r.revoked_at);
+        hit.forEach((r) => (r.revoked_at = new Date()));
+        return { rows: [], rowCount: hit.length };
+      }
       if (text.startsWith("UPDATE api_tokens SET revoked_at")) {
         const hit = rows.filter((r) => mine(r) && r.id === params[0] && !r.revoked_at);
         hit.forEach((r) => (r.revoked_at = new Date()));
         return { rows: [], rowCount: hit.length };
       }
-      if (text.startsWith("SELECT id, user_id FROM api_tokens WHERE token_hash")) {
-        return { rows: rows.filter((r) => mine(r) && r.token_hash === params[0] && !r.revoked_at).map(({ id, user_id }) => ({ id, user_id })) };
+      if (text.startsWith("SELECT id, user_id, scope FROM api_tokens WHERE token_hash")) {
+        return { rows: rows.filter((r) => mine(r) && r.token_hash === params[0] && !r.revoked_at).map(({ id, user_id, scope }) => ({ id, user_id, scope })) };
       }
       if (text.startsWith("UPDATE api_tokens SET last_used_at")) {
         rows.filter((r) => r.id === params[0]).forEach((r) => (r.last_used_at = new Date()));
@@ -117,6 +122,35 @@ describe("ApiTokensService", () => {
     expect(await asSession(() => service.revoke(created.id))).toBe(false);
     expect(await asSession(() => service.revoke("not-a-uuid"))).toBe(false);
     expect(await asSession(() => service.list())).toEqual([]);
+  });
+});
+
+describe("read-only tokens (apps connected through the grant page)", () => {
+  it("keep their scope, and revoke themselves by the token", async () => {
+    const { service } = setup();
+    const full = await runAsUser({ ...ALICE, via: "session" }, () => service.create("Simasis"));
+    const read = await runAsUser({ ...ALICE, via: "session" }, () => service.create("Scents", "read"));
+    expect(await service.ownerOf(full.token)).toEqual({ userId: ALICE.id, scope: "full" });
+    expect(await service.ownerOf(read.token)).toEqual({ userId: ALICE.id, scope: "read" });
+    expect(await service.revokeToken(read.token)).toBe(true);
+    expect(await service.revokeToken(read.token)).toBe(false);
+    expect(await service.ownerOf(read.token)).toBeNull();
+    expect(await service.ownerOf(full.token)).not.toBeNull();
+    expect(await service.revokeToken("nope")).toBe(false);
+  });
+
+  it("can't send through the middleware, and can search", async () => {
+    const { service, middleware } = setup();
+    const read = await runAsUser({ ...ALICE, via: "session" }, () => service.create("Scents", "read"));
+    const as = async (method: string, path: string) => {
+      let status = 200;
+      const res = { status: (s: number) => ((status = s), res), json: () => res } as any;
+      await middleware.use({ method, originalUrl: path, headers: { authorization: `Bearer ${read.token}` } } as any, res, () => {});
+      return status;
+    };
+    expect(await as("GET", "/api/v1/search")).toBe(200);
+    expect(await as("POST", "/api/v1/send")).toBe(403);
+    expect(await as("DELETE", "/api/v1/token")).toBe(200);
   });
 });
 

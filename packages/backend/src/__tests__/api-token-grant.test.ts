@@ -173,7 +173,7 @@ describe("POST /api/v1/api-tokens/grant (Allow)", () => {
 
 describe("AuthMiddleware on the grant page", () => {
   const middleware = () =>
-    new AuthMiddleware({ byId: vi.fn(async () => null), signIn: vi.fn() } as any, { userIdFor: vi.fn(async () => null) } as any);
+    new AuthMiddleware({ byId: vi.fn(async () => null), signIn: vi.fn() } as any, { ownerOf: vi.fn(async () => null) } as any);
 
   it("sends a signed-out browser to sign in and back", async () => {
     const { res, out } = fakeRes();
