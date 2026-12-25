@@ -9,7 +9,7 @@ import { UsersService } from "./users.service";
 import { GroupsService } from "./groups.service";
 import { requireUser, runAsUser } from "./request-context";
 import { localPartProblem, normalizeLocalPart } from "./mailbox-claim";
-import { BUILD_ID } from "./build-id";
+import { IMAGE_BUILD_ID, SETTINGS_BUILD_ID } from "./build-id";
 
 const validEmail = (s: unknown): s is string => typeof s === "string" && /^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/.test(s);
 const list = (value: unknown): string[] =>
@@ -33,8 +33,9 @@ export class MailboxController {
 
   @Get("health")
   health() {
-    // build: which deploy this is (build-id.ts); the edge Worker restarts the container until it's the latest.
-    return { ok: true, build: BUILD_ID };
+    // build: which deploy's image this is; settingsBuild: which deploy's settings it was started with
+    // (build-id.ts). The edge Worker restarts the container until both are the latest.
+    return { ok: true, build: IMAGE_BUILD_ID ?? SETTINGS_BUILD_ID, settingsBuild: SETTINGS_BUILD_ID };
   }
 
   /**
