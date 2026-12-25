@@ -1,8 +1,9 @@
-import { BadRequestException, Body, Controller, Delete, Get, Injectable, NotFoundException, Param, Post } from "@nestjs/common";
+import { BadRequestException, Body, Controller, Delete, Get, Injectable, NotFoundException, Param, Post, Req } from "@nestjs/common";
+import type { Request } from "express";
 import { createHash, randomBytes } from "node:crypto";
 import { CreateApiTokenRequestSchema, type ApiToken, type CreatedApiToken } from "@theaiinc/missive-core";
 import { PostgresService } from "../storage/postgres.service";
-import { requireSessionUser } from "../request-context";
+import { requireSessionUser, requireUser } from "../request-context";
 
 /**
  * Personal API tokens let another app (Simasis) call the API as a user,
@@ -14,6 +15,14 @@ const DISPLAY_CHARS = 8;
 /** last_used_at is written at most this often per token. */
 const TOUCH_EVERY_MS = 60_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * What a token may do: "full", as its owner (but not the session-only routes),
+ * or "read": only the read routes an Aegis missive:read token has
+ * (aegis-bearer.ts), and revoking itself. Migration 040_api_token_scope.sql.
+ */
+export type ApiTokenScope = "full" | "read";
+export type TokenOwner = { userId: string; scope: ApiTokenScope };
 
 export const generateApiToken = () => `${TOKEN_PREFIX}${randomBytes(32).toString("base64url")}`;
 export const hashApiToken = (token: string) => createHash("sha256").update(token).digest("hex");
@@ -44,11 +53,11 @@ export class ApiTokensService {
   }
 
   /** Creates a token for the current user; the only time the token itself is returned. */
-  async create(name: string): Promise<CreatedApiToken> {
+  async create(name: string, scope: ApiTokenScope = "full"): Promise<CreatedApiToken> {
     const token = generateApiToken();
     const { rows } = await this.pg.query(
-      `INSERT INTO api_tokens (name, token_hash, prefix) VALUES ($1, $2, $3) RETURNING id, name, prefix, created_at`,
-      [name, hashApiToken(token), displayPrefix(token)],
+      `INSERT INTO api_tokens (name, token_hash, prefix, scope) VALUES ($1, $2, $3, $4) RETURNING id, name, prefix, created_at`,
+      [name, hashApiToken(token), displayPrefix(token), scope],
     );
     const { lastUsedAt: _, ...created } = rowToToken(rows[0]);
     return { ...created, token };
@@ -66,16 +75,34 @@ export class ApiTokensService {
    * Runs before anyone is signed in, so it reads as the server (systemQuery):
    * the table's row-level security isn't forced for that reason.
    */
-  async userIdFor(token: string): Promise<string | null> {
+  async ownerOf(token: string): Promise<TokenOwner | null> {
     if (!looksLikeApiToken(token)) return null;
     const { rows } = await this.pg.systemQuery(
-      `SELECT id, user_id FROM api_tokens WHERE token_hash = $1 AND revoked_at IS NULL`,
+      `SELECT id, user_id, scope FROM api_tokens WHERE token_hash = $1 AND revoked_at IS NULL`,
       [hashApiToken(token)],
     );
     const row = rows[0];
     if (!row) return null;
     this.touch(row.id);
-    return row.user_id;
+    return { userId: row.user_id, scope: row.scope === "read" ? "read" : "full" };
+  }
+
+  /** The token's owner, or null (see ownerOf). */
+  async userIdFor(token: string): Promise<string | null> {
+    return (await this.ownerOf(token))?.userId ?? null;
+  }
+
+  /**
+   * A token revoking itself: how a connected app (Scents) disconnects without
+   * a session. False when it was unknown or already revoked.
+   */
+  async revokeToken(token: string): Promise<boolean> {
+    if (!looksLikeApiToken(token)) return false;
+    const { rowCount } = await this.pg.systemQuery(
+      `UPDATE api_tokens SET revoked_at = NOW() WHERE token_hash = $1 AND revoked_at IS NULL`,
+      [hashApiToken(token)],
+    );
+    return (rowCount ?? 0) > 0;
   }
 
   /** Best effort and off the request path: records use at most once a minute per token. */
@@ -113,6 +140,26 @@ export class ApiTokensController {
   async revoke(@Param("id") id: string): Promise<{ revoked: true }> {
     requireSessionUser();
     if (!(await this.tokens.revoke(id))) throw new NotFoundException("No such token");
+    return { revoked: true };
+  }
+}
+
+/**
+ * DELETE /api/v1/token: the API token this request carries revokes itself
+ * (an app's Disconnect). Any token may, a read-only one too (auth.middleware.ts).
+ */
+export const SELF_REVOKE_PATH = "/api/v1/token";
+
+@Controller("api/v1/token")
+export class ApiTokenSelfController {
+  constructor(private readonly tokens: ApiTokensService) {}
+
+  @Delete()
+  async revokeSelf(@Req() req: Request): Promise<{ revoked: true }> {
+    const user = requireUser();
+    const bearer = req.headers.authorization?.match(/^Bearer\s+(\S+)\s*$/i)?.[1];
+    if (user.via !== "token" || !bearer) throw new BadRequestException("Send the API token to revoke as the Bearer token");
+    if (!(await this.tokens.revokeToken(bearer))) throw new NotFoundException("No such token");
     return { revoked: true };
   }
 }

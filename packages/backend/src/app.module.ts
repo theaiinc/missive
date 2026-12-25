@@ -39,7 +39,7 @@ import { GroupsService } from "./groups.service";
 import { CalendarController } from "./calendar/calendar.controller";
 import { CalendarService } from "./calendar/calendar.service";
 import { PushController, PushService } from "./push.service";
-import { ApiTokensController, ApiTokensService } from "./auth/api-tokens";
+import { ApiTokenSelfController, ApiTokensController, ApiTokensService } from "./auth/api-tokens";
 import { ApiTokenGrantController } from "./auth/api-token-grant";
 import { DraftsController } from "./drafts.controller";
 import { DraftsService } from "./drafts.service";
@@ -48,7 +48,7 @@ import { ChatAppsService } from "./chat-apps.service";
 
 @Module({
   imports: [EventEmitterModule.forRoot(), StorageModule],
-  controllers: [AuthController, MailboxController, ReplyController, InviteController, AdminController, MissiveController, ConnectorController, FolderController, ChatController, RuleController, DigestController, SystemEventController, CalendarController, PushController, ApiTokensController, ApiTokenGrantController, SignatureController, ImagesController, AttachmentsController, ClientErrorsController, DraftsController, ChatAppsController, ChatHooksController],
+  controllers: [AuthController, MailboxController, ReplyController, InviteController, AdminController, MissiveController, ConnectorController, FolderController, ChatController, RuleController, DigestController, SystemEventController, CalendarController, PushController, ApiTokensController, ApiTokenGrantController, ApiTokenSelfController, SignatureController, ImagesController, AttachmentsController, ClientErrorsController, DraftsController, ChatAppsController, ChatHooksController],
   providers: [UsersService, GroupsService, AdminAccess, MailboxService, MissiveService, SearchService, ChatService, RuleService, WebhookService, BillFeedService, SyncService, ImapSyncService, SyncScheduler, ConnectorStore, OrganizerService, SystemEventService, EncryptionBackfillService, CalendarService, PushService, ApiTokensService, GmailSendService, ReplyService, SignatureService, ImagesService, DraftsService, ChatAppsService],
   exports: [MissiveService, SearchService, ChatService, RuleService, WebhookService, SyncService, ImapSyncService, ConnectorStore, OrganizerService, SystemEventService],
 })

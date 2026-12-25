@@ -5,16 +5,22 @@ import { UsersService } from "../users.service";
 import { REFRESH_COOKIE, SESSION_COOKIE, cookie, readCookie, unseal, type Session } from "./session";
 import { refreshSession } from "./refresh";
 import { siteFor } from "./sites";
-import { ApiTokensService, TOKEN_PREFIX } from "./api-tokens";
+import { ApiTokensService, SELF_REVOKE_PATH, TOKEN_PREFIX } from "./api-tokens";
 import { AEGIS_API_SCOPE, AEGIS_SEND_SCOPE, aegisTokenAllowed, isAegisSendRoute, looksLikeJwt, verifyAegisApiToken } from "./aegis-bearer";
 
 /** Routes that don't need a signed-in user (they check their own credentials). */
-const PUBLIC = [/^\/auth\//, /^\/api\/v1\/health$/, /^\/api\/v1\/inbound$/, /^\/api\/v1\/hooks\/(wecom|zalo)\/[\w-]+$/];
+const PUBLIC = [/^\/auth\//, /^\/api\/v1\/health$/,
+  // A connected app trades its one-time code (and PKCE verifier) for its token, server to server (api-token-grant.ts).
+  /^\/api\/v1\/api-tokens\/grant\/token$/, /^\/api\/v1\/inbound$/, /^\/api\/v1\/hooks\/(wecom|zalo)\/[\w-]+$/];
 
 /** Never with a personal API token: managing the tokens themselves, and administration. */
 const SESSION_ONLY = [/^\/api\/v1\/api-tokens(\/|$)/i, /^\/api\/v1\/admin(\/|$)/i];
 
 const SIGN_IN_REQUIRED = { error: "Sign in required", signIn: "/auth/login" };
+
+/** What a read-only API token may do: what an Aegis missive:read token may, and revoke itself. */
+export const readTokenAllowed = (method: string, path: string) =>
+  aegisTokenAllowed(method, path, [AEGIS_API_SCOPE]) || (method === "DELETE" && path === SELF_REVOKE_PATH);
 
 /** Pages a browser opens directly (api-token-grant.ts): signed out, sign in and come back instead of a 401. */
 const SIGN_IN_PAGES = [/^\/api\/v1\/api-tokens\/grant$/];
@@ -67,10 +73,15 @@ export class AuthMiddleware implements NestMiddleware {
         res.status(403).json({ error: "Not available with an API token" });
         return;
       }
-      const userId = await this.apiTokens.userIdFor(bearer);
-      const owner = userId ? await this.userFor(userId) : null;
+      const token = await this.apiTokens.ownerOf(bearer);
+      const owner = token ? await this.userFor(token.userId) : null;
       if (!owner) {
         res.status(401).json(SIGN_IN_REQUIRED);
+        return;
+      }
+      // A read-only token (an app connected through the grant page): reading, and revoking itself.
+      if (token!.scope === "read" && !readTokenAllowed(req.method, path)) {
+        res.status(403).json({ error: "This token can only read mail" });
         return;
       }
       return runAsUser({ ...owner, via: "token" }, () => next());

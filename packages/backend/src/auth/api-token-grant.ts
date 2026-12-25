@@ -1,9 +1,9 @@
 import { BadRequestException, Body, Controller, ForbiddenException, Get, Post, Query, Req, Res } from "@nestjs/common";
-import { randomBytes } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import type { Request, Response } from "express";
 import { CreateApiTokenRequestSchema } from "@theaiinc/missive-core";
-import { ApiTokensService } from "./api-tokens";
-import { seal, unseal } from "./session";
+import { ApiTokensService, type ApiTokenScope } from "./api-tokens";
+import { decrypt, encrypt, pkceChallenge, seal, unseal } from "./session";
 import { requireSessionUser } from "../request-context";
 
 /**
@@ -27,7 +27,64 @@ import { requireSessionUser } from "../request-context";
  *   callback, the state and the token name, and is a same-origin JSON POST
  *   (the session cookie is SameSite=Lax; a cross-site fetch is refused), so
  *   another site can't mint a token on someone's behalf.
+ *
+ * The same page also connects a web app on another site (GRANT_CLIENTS, e.g.
+ * Scents' "Connect Missive" button), OAuth-style, so the token never passes
+ * through the browser:
+ *   /api/v1/api-tokens/grant?client=scents&callback=<its exact callback>&state=<s>
+ *     &code_challenge=<S256 of its verifier>&code_challenge_method=S256
+ * Allow sends the browser to callback?code=<c>&state=<s>; the app's server then
+ * POSTs {client_id, code, code_verifier, redirect_uri} to
+ * /api/v1/api-tokens/grant/token and gets the token. Guard rails on top of the above:
+ * - the callback must be one of that client's own, character for character
+ *   (no open redirect, no other path or query);
+ * - PKCE (S256) is required: the code is useless without the verifier, which
+ *   never leaves the app's server;
+ * - the code is the token encrypted under a key only Missive has, for 5
+ *   minutes, bound to the client, its callback and the challenge;
+ * - the token gets the client's scope: Scents' is "read" (search and read
+ *   mail, nothing else; see auth.middleware.ts readTokenAllowed), and it can
+ *   revoke itself (DELETE /api/v1/token) when the app disconnects.
  */
+
+/** Web apps that may ask for a token here. Add one only with its exact callbacks (staging and production). */
+export type GrantClient = { name: string; scope: ApiTokenScope; callbacks: readonly string[]; does: string };
+export const GRANT_CLIENTS: Readonly<Record<string, GrantClient>> = {
+  scents: {
+    name: "Scents",
+    scope: "read",
+    callbacks: [
+      "https://scents.bugmole.com/api/outreach/missive/callback",
+      "https://bugmole-scents-staging.stevetran-dev.workers.dev/api/outreach/missive/callback",
+    ],
+    does: "import the outreach mail you send and the replies and bounces that come back",
+  },
+};
+const CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
+const VERIFIER = /^[A-Za-z0-9._~-]{43,128}$/;
+const CODE_MINUTES = 5;
+const CODE_PURPOSE = "api-token-code";
+/** The code's own encryption key (session.ts encrypt), never the refresh cookie's. */
+const CODE_KEY = "missive-grant-code";
+type Code = { purpose: string; client: string; callback: string; challenge: string; token: string; scope: ApiTokenScope; exp: number };
+
+/** The client and its callback when the callback is exactly one of the client's own, else null. */
+export function clientCallback(clientId: unknown, callback: unknown): { id: string; client: GrantClient; callback: string } | null {
+  if (typeof clientId !== "string" || typeof callback !== "string" || !Object.hasOwn(GRANT_CLIENTS, clientId)) return null;
+  const client = GRANT_CLIENTS[clientId]!;
+  return client.callbacks.includes(callback) ? { id: clientId, client, callback } : null;
+}
+
+/** Where a client's browser goes after Allow (a code) or Deny (an error): in the query, for its server. */
+export function clientRedirect(callback: string, state: string, params: Record<string, string>): string {
+  return `${callback}?${new URLSearchParams({ ...params, state })}`;
+}
+
+const sameString = (a: string, b: string) => {
+  const x = Buffer.from(a);
+  const y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
+};
 
 /** Arcana's loopback port for Missive (crates/arcana-cli/src/missive.rs in the Arcana repo). */
 export const ARCANA_PORTS = [51824];
@@ -37,7 +94,7 @@ const DEFAULT_APP = "Arcana";
 const GRANT_MINUTES = 10;
 const PURPOSE = "api-token-grant";
 
-type Grant = { purpose: string; userId: string; callback: string; state: string; name: string; exp: number };
+type Grant = { purpose: string; userId: string; callback: string; state: string; name: string; exp: number; client?: string; challenge?: string };
 
 /** The callback when it is Arcana's own loopback listener, else null. */
 export function arcanaCallback(callback: unknown): string | null {
@@ -92,9 +149,13 @@ export class ApiTokenGrantController {
     @Query("state") state?: string,
     @Query("app") rawApp?: string,
     @Query("name") rawName?: string,
+    @Query("client") clientId?: string,
+    @Query("code_challenge") challenge?: string,
+    @Query("code_challenge_method") challengeMethod?: string,
   ): void {
     const nonce = randomBytes(16).toString("base64");
     noStore(res, nonce);
+    if (clientId !== undefined) return this.askForClient(res, nonce, clientId, rawCallback, state, challenge, challengeMethod);
     const callback = arcanaCallback(rawCallback);
     const app = rawApp && APP.test(rawApp) ? rawApp : DEFAULT_APP;
     const name = CreateApiTokenRequestSchema.safeParse({ name: rawName ?? app });
@@ -131,6 +192,45 @@ document.getElementById("allow").onclick = async function () {
 </script>`, nonce));
   }
 
+  /** The confirmation page for a web app in GRANT_CLIENTS. */
+  private askForClient(res: Response, nonce: string, clientId: string, rawCallback?: string, state?: string, challenge?: string, method?: string): void {
+    const found = clientCallback(clientId, rawCallback);
+    if (!found || !validState(state) || method !== "S256" || typeof challenge !== "string" || !CHALLENGE.test(challenge)) {
+      res.status(400).type("html").send(page("Invalid request", "<h1>This link is not valid</h1><p>Start again from the app that opened it.</p>", nonce));
+      return;
+    }
+    const user = requireSessionUser();
+    const { client, callback } = found;
+    const grant: Grant = {
+      purpose: PURPOSE, userId: user.id, callback, state, name: client.name, exp: Date.now() + GRANT_MINUTES * 60_000, client: found.id, challenge,
+    };
+    const host = new URL(callback).host;
+    const cancel = clientRedirect(callback, state, { error: "access_denied" });
+    const grantJs = JSON.stringify(seal(grant)).replace(/</g, "\\u003c");
+    const what = client.scope === "read"
+      ? "It can search and read your mail, and nothing else: it can't send, move, delete or change anything."
+      : "It can read and act on your mail as you.";
+    res.type("html").send(page(`Allow ${client.name}?`, `<h1>Allow ${esc(client.name)} to ${client.scope === "read" ? "read" : "use"} your Missive mail?</h1>
+<p><b>${esc(client.name)}</b> at <b>${esc(host)}</b> wants a personal API token named <b>${esc(client.name)}</b> for <b>${esc(user.email)}</b>, to ${esc(client.does)}.</p>
+<p>${what} It works until you disconnect Missive in ${esc(client.name)} or revoke it in Settings &rarr; API tokens. Only allow it if you just clicked Connect Missive in ${esc(client.name)}.</p>
+<div class="row"><a class="btn" id="deny" href="${esc(cancel)}">Deny</a><button class="primary" id="allow">Allow</button></div>
+<p id="m"></p>
+<script nonce="${nonce}">
+document.getElementById("allow").onclick = async function () {
+  this.disabled = true;
+  try {
+    const r = await fetch("/api/v1/api-tokens/grant", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify({ grant: ${grantJs} }) });
+    if (!r.ok) throw new Error(String(r.status));
+    const { redirect } = await r.json();
+    location.replace(redirect);
+  } catch (e) {
+    this.disabled = false;
+    document.getElementById("m").textContent = "That did not work (" + e.message + "). Reload this page and try again.";
+  }
+};
+</script>`, nonce));
+  }
+
   /** Allow: creates the token and answers where to send the browser (the token in the fragment). */
   @Post()
   async allow(@Req() req: Request, @Body() body: unknown): Promise<{ redirect: string }> {
@@ -141,6 +241,18 @@ document.getElementById("allow").onclick = async function () {
     const raw = typeof (body as { grant?: unknown })?.grant === "string" ? (body as { grant: string }).grant : undefined;
     const grant = unseal<Grant>(raw);
     if (!grant) throw new BadRequestException("This request expired. Reload the page and try again.");
+    if (grant.client !== undefined) {
+      const found = clientCallback(grant.client, grant.callback);
+      if (grant.purpose !== PURPOSE || grant.userId !== user.id || !found || !validState(grant.state) || !grant.challenge || !CHALLENGE.test(grant.challenge)) {
+        throw new BadRequestException("Invalid grant");
+      }
+      const { token } = await this.tokens.create(found.client.name, found.client.scope);
+      const code: Code = {
+        purpose: CODE_PURPOSE, client: found.id, callback: found.callback, challenge: grant.challenge, token, scope: found.client.scope,
+        exp: Date.now() + CODE_MINUTES * 60_000,
+      };
+      return { redirect: clientRedirect(found.callback, grant.state, { code: encrypt(code, CODE_KEY) }) };
+    }
     const callback = arcanaCallback(grant.callback);
     const name = CreateApiTokenRequestSchema.safeParse({ name: grant.name });
     if (grant.purpose !== PURPOSE || grant.userId !== user.id || !callback || !validState(grant.state) || !name.success) {
@@ -148,5 +260,26 @@ document.getElementById("allow").onclick = async function () {
     }
     const { token } = await this.tokens.create(name.data.name);
     return { redirect: callbackUrl(callback, grant.state, { token }) };
+  }
+
+  /**
+   * The app's server trades the code for the token (no session: a public
+   * route, auth.middleware.ts). The code alone is useless: it needs the PKCE
+   * verifier, the client and the callback it was issued for.
+   */
+  @Post("token")
+  exchange(@Body() body: unknown): { access_token: string; token_type: "bearer"; scope: ApiTokenScope } {
+    const b = (body ?? {}) as Record<string, unknown>;
+    const str = (k: string) => (typeof b[k] === "string" ? (b[k] as string) : undefined);
+    const code = decrypt<Code>(str("code"), CODE_KEY);
+    const verifier = str("code_verifier");
+    const found = code ? clientCallback(code.client, code.callback) : null;
+    if (
+      !code || code.purpose !== CODE_PURPOSE || !found || str("client_id") !== code.client || str("redirect_uri") !== code.callback
+      || !verifier || !VERIFIER.test(verifier) || !sameString(pkceChallenge(verifier), code.challenge)
+    ) {
+      throw new BadRequestException({ error: "invalid_grant", message: "The code is wrong, used elsewhere or expired. Connect again." });
+    }
+    return { access_token: code.token, token_type: "bearer", scope: code.scope };
   }
 }
