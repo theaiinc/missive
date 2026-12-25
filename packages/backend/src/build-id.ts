@@ -21,3 +21,18 @@ export function readBuildId(start = __dirname, env: NodeJS.ProcessEnv = process.
 }
 
 export const BUILD_ID = readBuildId();
+
+/**
+ * The deploy whose image this is (the build file baked in), whatever the
+ * environment says: the rollout must see a stale image even when its settings
+ * are new.
+ */
+export const IMAGE_BUILD_ID = readBuildId(__dirname, {});
+
+/**
+ * The deploy whose settings this container was started with: the edge Worker
+ * passes its MISSIVE_BUILD in the container's environment. A container
+ * started from a Durable Object left over from the previous deploy runs the
+ * new image with the old settings; this tells the rollout so.
+ */
+export const SETTINGS_BUILD_ID = process.env.MISSIVE_BUILD?.trim() || null;

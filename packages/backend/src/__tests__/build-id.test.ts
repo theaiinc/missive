@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BUILD_FILE, readBuildId } from "../build-id";
 
+
 describe("readBuildId", () => {
   it("finds the deploy's build file above the compiled code", () => {
     const root = mkdtempSync(join(tmpdir(), "build-id-"));
@@ -17,5 +18,12 @@ describe("readBuildId", () => {
     const dir = mkdtempSync(join(tmpdir(), "build-id-"));
     expect(readBuildId(dir, {})).toBeNull();
     expect(readBuildId(dir, { MISSIVE_BUILD: "from-env" })).toBe("from-env");
+  });
+
+  it("reads the image's own build when the environment is left out (IMAGE_BUILD_ID)", () => {
+    const root = mkdtempSync(join(tmpdir(), "build-id-"));
+    writeFileSync(join(root, BUILD_FILE), "image-build\n");
+    // The settings say another deploy: the image's file still answers.
+    expect(readBuildId(root, {})).toBe("image-build");
   });
 });

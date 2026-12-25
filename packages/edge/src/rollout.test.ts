@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { STUCK_AFTER_MS, rolloutStep, waitAfter, type RolloutState } from "./rollout";
+import { STUCK_AFTER_MS, reportedBuild, rolloutStep, waitAfter, type RolloutState } from "./rollout";
 
 const T0 = 1_800_000_000_000;
 const min = 60_000;
@@ -55,5 +55,22 @@ describe("waitAfter", () => {
   it("caps at 10 minutes", () => {
     expect(waitAfter(0)).toBe(0);
     expect(waitAfter(30)).toBe(10 * min);
+  });
+});
+
+describe("reportedBuild", () => {
+  it("is the image's build only when the container was started with the same deploy's settings", () => {
+    expect(reportedBuild({ ok: true, build: "b2", settingsBuild: "b2" })).toBe("b2");
+    // New image, settings from the previous deploy (a Durable Object left over from it).
+    const stale = reportedBuild({ ok: true, build: "b2", settingsBuild: "b1" });
+    expect(stale).not.toBe("b2");
+    expect(rolloutStep(undefined, "b2", stale ?? null, 0).restart).toBe(true);
+  });
+
+  it("judges an API that names no settings build by its image (no restart loop on the first rollout)", () => {
+    expect(reportedBuild({ ok: true, build: "b1" })).toBe("b1");
+    expect(reportedBuild({ ok: true, build: "b2", settingsBuild: null })).toBe("b2");
+    expect(reportedBuild({ ok: true })).toBeNull();
+    expect(reportedBuild(null)).toBeUndefined();
   });
 });

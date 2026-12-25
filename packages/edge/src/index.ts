@@ -4,7 +4,7 @@ import { DataCipher } from "../../core/src/crypto";
 import { AI_MODEL, WRITING_MODEL, aiUsage, chatCompletions, fileText, type AiEnv } from "./ai";
 import { imageProxy } from "./image-proxy";
 import { avatar } from "./avatar";
-import { STUCK_AFTER_MS, rolloutStep, type RolloutState } from "./rollout";
+import { STUCK_AFTER_MS, reportedBuild, rolloutStep, type RolloutState } from "./rollout";
 
 export { AiBudget } from "./ai";
 
@@ -140,6 +140,10 @@ export class MissiveApi extends Container<Env> {
     if (!step.restart) return false;
     console.log("Restarting the API container for the new build", { expected, reported, restart: step.state?.restarts });
     await this.stop();
+    // This Durable Object may be left over from the previous deploy, holding that deploy's
+    // settings in envVars: a container it starts would run the new image with old settings.
+    // Resetting it makes the next request build a new one from this deploy's settings.
+    this.ctx.abort("reset to start the API with this deploy's settings");
     return true;
   }
 
@@ -155,6 +159,9 @@ export class MissiveApi extends Container<Env> {
       AEGIS_CLIENT_ID: env.AEGIS_CLIENT_ID,
       AEGIS_CLIENT_SECRET: env.AEGIS_CLIENT_SECRET,
       MISSIVE_SITES: env.MISSIVE_SITES ?? "",
+      // Which deploy these settings come from: the API reports it, and the rollout restarts a
+      // container started with another deploy's settings (rollout.ts, reportedBuild).
+      MISSIVE_BUILD: env.MISSIVE_BUILD ?? "",
       MISSIVE_ORG_NAMES: env.MISSIVE_ORG_NAMES ?? "",
       ...prefixedSecrets(env, "AEGIS_CLIENT_SECRET_"),
       // Rule webhooks: the allowlist and each target's signing secret.
@@ -298,9 +305,7 @@ async function apiResponse(path: string, result: Response | unknown): Promise<Re
 async function runningBuild(env: Env): Promise<string | null | undefined> {
   const response = await api(env).fetch(new Request(`${env.APP_URL}/api/v1/health`)).catch(() => null);
   if (!response?.ok) return undefined;
-  const body = (await response.json().catch(() => null)) as { build?: unknown } | null;
-  if (!body) return undefined;
-  return typeof body.build === "string" && body.build ? body.build : null;
+  return reportedBuild(await response.json().catch(() => null));
 }
 
 export default {
@@ -313,7 +318,11 @@ export default {
     const reported = await runningBuild(env);
     if (!env.MISSIVE_BUILD || reported === undefined) return;
     // Stopped for being an older build: start the new one now rather than at the next request.
-    if (await api(env).ensureBuild(env.MISSIVE_BUILD, reported)) await runningBuild(env);
+    // ensureBuild resets the Durable Object after stopping, so the call may end in an error.
+    const restarted = await api(env)
+      .ensureBuild(env.MISSIVE_BUILD, reported)
+      .catch(() => true);
+    if (restarted) await runningBuild(env);
   },
 
   async fetch(request: Request, env: Env): Promise<Response> {
