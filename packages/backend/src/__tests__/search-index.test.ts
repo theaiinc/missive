@@ -70,6 +70,13 @@ describe("message search", () => {
     expect((await storage.search({ query: "nothing-like-this" })).total).toBe(0);
   });
 
+  it("narrows by the sender's name or address", async () => {
+    const storage = new StorageService({ query: fakePg() } as never);
+    const ids = async (from: string) => (await storage.search({ query: "", from })).missives.map((m) => m.id);
+    expect(await ids("Dana Lee")).toEqual(["m2"]);
+    expect(await ids("acme.com")).toEqual(["m1"]);
+  });
+
   it("finds mail by the name of a file attached to it", async () => {
     const storage = new StorageService({ query: fakePg() } as never);
     const ids = async (q: string) => (await storage.search({ query: q })).missives.map((m) => m.id);

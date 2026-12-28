@@ -1,5 +1,5 @@
 import { createHmac } from "node:crypto";
-import type { RuleAction } from "@theaiinc/missive-core";
+import { RuleActionSchema, type RuleAction } from "@theaiinc/missive-core";
 
 /**
  * The "webhook" rule action: POST the matching email, raw RFC822 source
@@ -83,9 +83,13 @@ export function resolveWebhook(
   return { ok: true, url, secret };
 }
 
+/** Whether an action is one rules really have: the AI makes others up ("export_to_csv"). */
+const isRuleAction = (action: { type?: unknown } | null | undefined) => RuleActionSchema.shape.type.safeParse(action?.type).success;
+
 /** Why a rule's actions can't be saved (the first problem), or null when they can. */
 export function validateRuleActions(actions: RuleAction[] | undefined, env: Env = process.env): string | null {
   for (const action of actions ?? []) {
+    if (!isRuleAction(action)) return `Rules can't do "${String(action?.type).slice(0, 50)}".`;
     if (action?.type !== "webhook") continue;
     const target = resolveWebhook(action.params?.url, env);
     if (!target.ok) return target.error;
@@ -93,9 +97,12 @@ export function validateRuleActions(actions: RuleAction[] | undefined, env: Env 
   return null;
 }
 
-/** Drops webhook actions: AI-proposed rules never send mail anywhere. */
-export function withoutWebhooks<T extends { type: string }>(actions: T[] | undefined): T[] {
-  return (actions ?? []).filter((a) => a?.type !== "webhook");
+/**
+ * The actions an AI-proposed rule may have: never a webhook or a forward (it
+ * sends mail nowhere), and never one that rules don't have.
+ */
+export function proposableActions<T extends { type: string }>(actions: T[] | undefined): T[] {
+  return (Array.isArray(actions) ? actions : []).filter((a) => a?.type !== "webhook" && a?.type !== "forward" && isRuleAction(a));
 }
 
 export type WebhookPayload = {

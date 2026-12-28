@@ -10,7 +10,7 @@ import {
   webhookBody,
   webhookHeaders,
   webhookSignature,
-  withoutWebhooks,
+  proposableActions,
 } from "../rule-webhook";
 import { WebhookService } from "../webhook.service";
 import { RuleService } from "../rule.service";
@@ -89,7 +89,7 @@ describe("allowlist", () => {
   });
 
   it("never lets an AI proposal carry a webhook", () => {
-    expect(withoutWebhooks([{ type: "webhook" }, { type: "label" }])).toEqual([{ type: "label" }]);
+    expect(proposableActions([{ type: "webhook" }, { type: "label" }])).toEqual([{ type: "label" }]);
   });
 });
 

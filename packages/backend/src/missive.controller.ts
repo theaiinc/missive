@@ -5,6 +5,8 @@ import {
   Param,
   Query,
   Body,
+  Res,
+  BadRequestException,
   HttpException,
   NotFoundException,
 } from "@nestjs/common";
@@ -20,6 +22,8 @@ import { requireUser } from "./request-context";
 import { GmailSendService } from "./gmail-send.service";
 import { replyRecipients } from "./addresses";
 import { PushService } from "./push.service";
+import type { Response } from "express";
+import { type ExportFilter, exportFilter, exportName, mailCsv } from "./mail-export";
 
 @Controller("api/v1")
 export class MissiveController {
@@ -92,6 +96,34 @@ export class MissiveController {
       offset: offset ? parseInt(offset, 10) : 0,
     };
     return this.searchService.search(searchQuery);
+  }
+
+  /** The matching mail as a CSV download (the AI chat links here). */
+  @Get("export/mail.csv")
+  async exportMail(@Query() query: Record<string, unknown>, @Res() res: Response) {
+    let filter: ExportFilter;
+    try {
+      filter = exportFilter(query);
+    } catch (e) {
+      throw new BadRequestException((e as Error).message);
+    }
+    const pages = mailCsv(this.storage, filter);
+    // The first page of mail is read before anything is sent, so a failure there is still a proper error.
+    const start = [await pages.next(), await pages.next()];
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="mail.csv"; filename*=UTF-8''${encodeURIComponent(exportName(filter))}`);
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      for (const page of start) if (!page.done) res.write(page.value);
+      for await (const page of pages) {
+        if (res.destroyed) return;
+        if (!res.write(page)) await new Promise<void>((ok) => { res.once("drain", ok); res.once("close", ok); });
+      }
+      res.end();
+    } catch {
+      // Cut the connection: a broken download, not a file that looks complete.
+      res.destroy();
+    }
   }
 
   @Get("organizer-status")

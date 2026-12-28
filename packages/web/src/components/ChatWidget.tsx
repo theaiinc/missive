@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, useLayoutEffect, useCallback } from "react";
-import { MessageCircle, X, Send, Bot, User, Loader2, Check, XCircle, Sparkles, Paperclip, FileText, AlertCircle } from "lucide-react";
+import { MessageCircle, X, Send, Bot, User, Download, Loader2, Check, XCircle, Sparkles, Paperclip, FileText, AlertCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { chatEnter } from "@/lib/keys";
 import { useChat } from "@/hooks/useChat";
@@ -12,6 +12,8 @@ interface ChatMessage {
   files?: string[];
   ruleProposal?: RuleProposal;
   isClarification?: boolean;
+  /** Files the assistant made, to download. */
+  downloads?: { url: string; name: string }[];
   /** A rule just created: offer to run the rules on mail already here (never done without asking). */
   applyExisting?: "offer" | "running" | "done";
 }
@@ -281,7 +283,11 @@ export function ChatWidget() {
 
       setMessages((prev) => [
         ...prev,
-        { role: "assistant", content: finalDisplay },
+        {
+          role: "assistant",
+          content: finalDisplay,
+          downloads: toolResults.map((tr) => tr.data?.download).filter((d) => typeof d?.url === "string" && d.url.startsWith("/api/v1/export/")),
+        },
       ]);
       setStreamContent("");
     } catch (err: any) {
@@ -509,6 +515,19 @@ export function ChatWidget() {
                     </div>
                   )}
                 </div>
+
+                {msg.downloads?.map((d) => (
+                  <div key={d.url} className="ml-9">
+                    <a
+                      href={d.url}
+                      download={d.name}
+                      className="inline-flex max-w-full items-center gap-1.5 text-xs font-medium rounded-lg bg-primary text-primary-foreground px-3 py-1.5 hover:bg-primary/90 transition-colors"
+                    >
+                      <Download className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">Download {d.name}</span>
+                    </a>
+                  </div>
+                ))}
 
                 {msg.applyExisting && msg.applyExisting !== "done" && (
                   <div className="ml-9">
