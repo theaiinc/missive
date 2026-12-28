@@ -77,7 +77,14 @@ function toSearchEntry(r: any, stamp: string, files: string[] = []): SearchEntry
     .map((v) => String(v ?? ""))
     .join("\n")
     .toLowerCase();
-  return { stamp, text, from: String(r.sender_address ?? "").toLowerCase(), to };
+  // The from and to filters take a name as well as an address.
+  const person = (name: unknown, address: unknown) => `${name ?? ""} <${address ?? ""}>`.toLowerCase();
+  return {
+    stamp,
+    text,
+    from: person(r.sender_name, r.sender_address),
+    to: Array.isArray(recipients) ? recipients.map((x: any) => person(x?.name, x?.address ?? (typeof x === "string" ? x : ""))) : [],
+  };
 }
 
 @Injectable()

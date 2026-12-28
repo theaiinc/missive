@@ -1,9 +1,10 @@
 import { Injectable, HttpException, HttpStatus } from "@nestjs/common";
-import { llmBaseUrl, llmHeaders, llmModel } from "./llm";
+import { llmBaseUrl, llmHeaders } from "./llm";
 import { writingModel } from "./writing";
 import { StorageService } from "./storage/storage.service";
 import { RuleService } from "./rule.service";
-import { withoutWebhooks } from "./rule-webhook";
+import { proposableActions } from "./rule-webhook";
+import { type ExportFilter, asksForExport, exportFilter, exportName, exportUrl } from "./mail-export";
 import { ConnectorStore } from "./connector.store";
 import { DraftsService } from "./drafts.service";
 import { GroupsService } from "./groups.service";
@@ -80,7 +81,8 @@ export class ChatService {
     private readonly gmail?: GmailSendService,
   ) {
     this.baseUrl = llmBaseUrl();
-    this.model = llmModel();
+    // It follows the tool instructions more reliably than the organizer's model, in Vietnamese too, and costs less.
+    this.model = writingModel();
     this.timeoutMs = parseInt(process.env.LM_STUDIO_TIMEOUT_MS ?? "120000", 10);
   }
 
@@ -130,6 +132,12 @@ Available tools:
 9. editDrafts — Change all the user's saved drafts at once: make some text in them a link, or replace some text. Use this for any request to change, fix or add something in their drafts ("in all drafts, link 'Book a call HERE' to https://…"). Never make a rule for it.
    Parameters: { "find": string, "link": string } to make every "find" a link to "link", or { "find": string, "replace": string } to replace it. "find" is the exact words in the drafts.
    Example: TOOL_CALL:editDrafts({"find": "Book a call HERE", "link": "https://calendly.com/example/30min"})
+
+10. exportMail — Give the user their mail as a CSV file to download: date, sender, recipients, subject, full message and attachment names, one row per message. Use this for any request to export, extract, list or save messages as CSV, Excel or a spreadsheet. Never write the CSV yourself and never make a rule for it.
+   Parameters, all optional: { "folder": folder slug, "from": sender's name or address, "to": recipient's name or address, "after": "YYYY-MM-DD", "before": "YYYY-MM-DD", "query": words in the message }. Leave out what the user didn't ask for; leave out "folder" only when they want all their mail.
+   Example: TOOL_CALL:exportMail({"folder": "sent"})
+
+You can't do anything beyond these tools. If the user asks for something else, say plainly that you can't do it yet; never say you did it or are doing it.
 
 Only call tools when explicitly requested by the user. When you call a tool, include both your explanation AND the TOOL_CALL line in your response.`;
   }
@@ -272,9 +280,45 @@ Only call tools when explicitly requested by the user. When you call a tool, inc
       }
       case "editDrafts":
         return this.editDrafts(args);
+      case "exportMail":
+        return this.exportMail(args);
       default:
         return { name: toolName, success: false, message: `Unknown tool: ${toolName}` };
     }
+  }
+
+  /** The person's folder with this name or slug, and the names of all of them. */
+  private async findFolder(wanted: unknown) {
+    const key = String(wanted ?? "").trim().toLowerCase();
+    const folders = await this.storage.listFolders();
+    return { found: folders.find((f) => f.slug.toLowerCase() === key || f.name.toLowerCase() === key), names: folders.map((f) => f.name).join(", ") };
+  }
+
+  /** Counts the mail asked for and hands back a link to it as CSV; the mail itself never goes to the model. */
+  private async exportMail(args: any): Promise<ToolResult> {
+    const name = "exportMail";
+    let filter: ExportFilter;
+    try {
+      filter = exportFilter(args ?? {});
+    } catch (err: any) {
+      return { name, success: false, message: `${err.message} Nothing was exported.` };
+    }
+    let where = "all folders";
+    if (filter.folder && /^all$/i.test(filter.folder)) delete filter.folder;
+    if (filter.folder) {
+      const folder = await this.findFolder(filter.folder);
+      if (!folder.found) return { name, success: false, message: `You have no folder called "${filter.folder}". Your folders: ${folder.names}.` };
+      filter.folder = folder.found.slug;
+      where = folder.found.name;
+    }
+    const { total } = await this.storage.search({ query: "", ...filter, limit: 1, offset: 0 });
+    if (!total) return { name, success: false, message: `No messages match in ${where}, so there's nothing to export.` };
+    return {
+      name,
+      success: true,
+      message: `${total} message${total === 1 ? "" : "s"} from ${where}, ready to download as CSV.`,
+      data: { download: { url: exportUrl(filter), name: exportName(filter) } },
+    };
   }
 
   /** Edits every one of the person's own drafts (link or replace text); says which drafts changed. */
@@ -405,7 +449,7 @@ ${sources.map((s) => `File ${s.file} (${s.name.replace(/[\r\n]/g, " ")}): ${s.ta
       cleanedContent = cleanedContent.replace(match[0]!, "").trim();
     }
     // The model tends to announce drafts as done before they are: say only what the tool did.
-    if (drafts && results.some((r) => r.name === "createDrafts")) cleanedContent = "";
+    if ((drafts && results.some((r) => r.name === "createDrafts")) || results.some((r) => r.name === "exportMail")) cleanedContent = "";
 
     return { cleanedContent, results };
   }
@@ -416,6 +460,7 @@ ${sources.map((s) => `File ${s.file} (${s.name.replace(/[\r\n]/g, " ")}): ${s.ta
       "You are Missive AI, an intelligent communication assistant integrated into the Missive platform. You help users manage their communications — emails, chat messages, tickets, and more. Be concise, helpful, and professional.",
       "",
       "=== APP CONTEXT ===",
+      `Today is ${new Date().toISOString().slice(0, 10)}.`,
     ];
 
     // Connected accounts
@@ -492,9 +537,9 @@ ${sources.map((s) => `File ${s.file} (${s.name.replace(/[\r\n]/g, " ")}): ${s.ta
     try {
       const folders = await this.storage.listFolders();
       if (folders.length > 0) {
-        parts.push("\nFolder overview:");
+        parts.push("\nUnread messages by folder (not how many messages it holds):");
         for (const f of folders) {
-          parts.push(`- ${f.name} (${f.slug}): ${f.missiveCount} messages`);
+          parts.push(`- ${f.name} (${f.slug}): ${f.missiveCount} unread`);
         }
       }
     } catch {
@@ -587,8 +632,8 @@ ${sources.map((s) => `File ${s.file} (${s.name.replace(/[\r\n]/g, " ")}): ${s.ta
   }
 
   /**
-   * Stream a chat completion, writing SSE chunks to `res`. A question with files goes to the model with the longer
-   * context, and without tools: what a file says must not be able to move or change mail. The one exception is
+   * Stream a chat completion, writing SSE chunks to `res`. A question with files goes to the model
+   * without tools: what a file says must not be able to move or change mail. The one exception is
    * saving drafts from a spreadsheet when the question itself asks for drafts (`drafts`); drafts are never sent.
    */
   async streamChat(
@@ -606,7 +651,7 @@ ${sources.map((s) => `File ${s.file} (${s.name.replace(/[\r\n]/g, " ")}): ${s.ta
     };
 
     const body = JSON.stringify({
-      model: withFiles ? writingModel() : this.model,
+      model: this.model,
       messages: [systemMessage, ...messages],
       stream: true,
       temperature: 0.7,
@@ -757,7 +802,7 @@ ${sources.map((s) => `File ${s.file} (${s.name.replace(/[\r\n]/g, " ")}): ${s.ta
   }> {
     const systemPrompt = `You are Missive AI's rule-builder. Your job is to detect whether the user wants to create a rule for organizing their inbox.
 
-If the user's message is NOT about creating a rule (e.g. "hello", "how are you", "summarize this", any general chat, or a request to write, edit or change drafts or emails), respond with:
+If the user's message is NOT about creating a rule (e.g. "hello", "how are you", "summarize this", any general chat, a one-time request to find, list, export or extract messages, or a request to write, edit or change drafts or emails), respond with:
 {"proposal": null, "message": ""}
 
 If the user IS asking to create a rule, respond with ONLY valid JSON:
@@ -786,7 +831,8 @@ RULES:
 - Only output the JSON object, nothing else.`;
 
     // Changing drafts is never a rule: the chat edits them (editDrafts).
-    if (asksForDrafts(userMessage)) return { proposal: null, message: "" };
+    // Nor is a one-time export (exportMail).
+    if (asksForDrafts(userMessage) || asksForExport(userMessage)) return { proposal: null, message: "" };
     const raw = await this.chat([
       { role: "system", content: systemPrompt },
       { role: "user", content: userMessage },
@@ -798,9 +844,24 @@ RULES:
       const parsed = JSON.parse(jsonStr);
       // The AI never proposes a webhook (sending mail elsewhere): only a
       // person writes one. A proposal left with no actions is dropped.
-      const proposal = parsed.proposal ? { ...parsed.proposal, actions: withoutWebhooks(parsed.proposal.actions) } : null;
-      if (proposal && !proposal.needsClarification && proposal.actions.length === 0) {
-        return { proposal: null, message: "I can't set up a rule that sends mail to a webhook. Add webhook rules yourself on the Rules page." };
+      // Nor one with an action rules don't have: the question goes to the chat instead.
+      const asked: unknown[] = Array.isArray(parsed.proposal?.actions) ? parsed.proposal.actions : [];
+      const proposal = parsed.proposal ? { ...parsed.proposal, actions: proposableActions(parsed.proposal.actions) } : null;
+      if (proposal && !proposal.needsClarification && (proposal.actions.length === 0 || proposal.actions.length < asked.length)) {
+        const webhook = asked.some((a) => (a as { type?: unknown } | null)?.type === "webhook");
+        return { proposal: null, message: webhook ? "I can't set up a rule that sends mail to a webhook. Add webhook rules yourself on the Rules page." : "" };
+      }
+      // The model writes a folder's name; the rule needs its slug, or mail would go where no one sees it.
+      for (const action of (proposal?.actions ?? []) as { type: string; params?: Record<string, string> }[]) {
+        if (action.type !== "move_to_folder" || proposal.needsClarification) continue;
+        const folder = await this.findFolder(action.params?.folder);
+        if (folder.found) action.params = { ...action.params, folder: folder.found.slug };
+        else {
+          proposal.needsClarification = true;
+          proposal.clarification = action.params?.folder
+            ? `You have no folder called "${action.params.folder}". Your folders: ${folder.names}. Which one should it be? I can also create a new folder if you ask.`
+            : `Which folder should they go to? Your folders: ${folder.names}.`;
+        }
       }
       return {
         proposal,
