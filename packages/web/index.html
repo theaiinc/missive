@@ -18,6 +18,22 @@
         } catch (_) { return; }
         location.reload();
       }, true);
+
+      // Cloudflare's statistics script reports each page change with
+      // sendBeacon(url, Blob). WebKit then asks another process for the Blob's
+      // size and waits: when no answer came, the whole Mac app froze in the
+      // middle of a click. Read the Blob without waiting, and send its text.
+      (function () {
+        var beacon = navigator.sendBeacon;
+        if (!beacon) return;
+        navigator.sendBeacon = function (url, body) {
+          if (!(body instanceof Blob)) return beacon.call(navigator, url, body);
+          body.text().then(function (text) {
+            return fetch(url, { method: "POST", body: text, keepalive: true, headers: { "Content-Type": body.type || "text/plain" } });
+          }).catch(function () {});
+          return true;
+        };
+      })();
     </script>
     <link rel="icon" type="image/svg+xml" href="/missive.svg" />
     <!-- Installable (Add to Home Screen), which iPhone needs for push notifications. -->
