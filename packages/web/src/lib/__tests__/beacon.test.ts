@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 /** The inline script index.html runs before anything else, with a stand-in browser. */
 function pageBeacon() {
   const html = readFileSync(new URL("../../../index.html", import.meta.url), "utf8");
-  const script = /<script>([\s\S]*?)<\/script>/.exec(html)![1];
+  const script = /<script>([\s\S]*?)<\/script>/.exec(html)![1]!;
   const native = vi.fn(() => true);
   const fetch = vi.fn(async () => new Response());
   const navigator = { sendBeacon: native as (url: string, body?: unknown) => boolean };
