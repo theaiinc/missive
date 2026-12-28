@@ -29,7 +29,7 @@ describe("mail as CSV", () => {
     expect(text.startsWith("\uFEFFDate (UTC),Direction,")).toBe(true);
     const [header, row] = parseDelimited(text, ",");
     expect(row).toHaveLength(header!.length);
-    expect(row!.slice(0, 10)).toEqual(["2026-12-20T01:02:03.000Z", "sent", "Nhi Yen", "nhi@bugmole.com", "Lan <lan@phohoa.vn>; b@x.com", "", "", "Hello 0", 'Chào chị,\n"Bugmole", nhé', "a.pdf; b.png"]);
+    expect(row!.slice(0, 11)).toEqual(["2026-12-20T01:02:03.000Z", "sent", "Nhi Yen", "nhi@bugmole.com", "Lan", "lan@phohoa.vn; b@x.com", "", "", "Hello 0", 'Chào chị,\n"Bugmole", nhé', "a.pdf; b.png"]);
   });
 
   it("goes through every page, once each, as of the start", async () => {
@@ -38,15 +38,15 @@ describe("mail as CSV", () => {
     // Mail that moved down a page since the last one was read.
     s.search.mockImplementation(async (q: any) => ({ missives: q.offset ? all.slice(q.offset - 1, q.offset - 1 + q.limit) : all.slice(0, q.limit), total: 450 }));
     const rows = parseDelimited(await read(s), ",").slice(1);
-    expect(new Set(rows.map((r) => r[7])).size).toBe(450);
+    expect(new Set(rows.map((r) => r[8])).size).toBe(450);
     expect(rows).toHaveLength(450);
     expect(new Set(s.search.mock.calls.map(([q]) => q.before)).size).toBe(1);
   });
 
   it("never lets a message run as a formula, and fits Excel's cells", async () => {
     const rows = parseDelimited(await read(store([mail(1, { subject: '=HYPERLINK("http://x")', body: "a".repeat(40_000) })])), ",");
-    expect(rows[1]![7]).toBe('\'=HYPERLINK("http://x")');
-    expect(rows[1]![8]!.length).toBeLessThan(32_767);
+    expect(rows[1]![8]).toBe('\'=HYPERLINK("http://x")');
+    expect(rows[1]![9]!.length).toBeLessThan(32_767);
   });
 
   it("takes only its own filters, and whole days", () => {

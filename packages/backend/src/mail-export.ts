@@ -7,7 +7,7 @@ const FILTERS = ["folder", "from", "to", "after", "before", "query"] as const;
 const PAGE = 200;
 /** Excel holds 32,767 characters in a cell and spills the rest into other cells. */
 const MAX_CELL = 32_000;
-const HEADER = ["Date (UTC)", "Direction", "From name", "From address", "To", "Cc", "Bcc", "Subject", "Message", "Attachments", "Folder", "Status", "Account", "Thread ID"];
+const HEADER = ["Date (UTC)", "Direction", "From name", "From address", "To name", "To address", "Cc", "Bcc", "Subject", "Message", "Attachments", "Folder", "Status", "Account", "Thread ID"];
 
 /** Whether a question asks for mail as a file (English or Vietnamese): the chat exports it, never a rule. */
 export function asksForExport(question: string): boolean {
@@ -45,6 +45,8 @@ function cell(value: string | undefined): string {
 
 type Person = { name?: string; address: string };
 const people = (list: Person[] | undefined) => (list ?? []).map((p) => (p.name ? `${p.name} <${p.address}>` : p.address)).join("; ");
+/** Names and addresses apart, so a list of contacts can be matched on the address. */
+const recipients = (list: Person[] | undefined) => [(list ?? []).map((p) => p.name ?? "").filter(Boolean).join("; "), (list ?? []).map((p) => p.address.toLowerCase()).join("; ")];
 const line = (cells: (string | undefined)[]) => `${cells.map(cell).join(",")}\r\n`;
 
 export interface ExportStore {
@@ -66,7 +68,7 @@ export async function* mailCsv(store: ExportStore, filter: ExportFilter): AsyncG
     let out = "";
     for (const m of fresh) {
       out += line([
-        m.receivedAt, m.direction === "outbound" ? "sent" : "received", m.from.name, m.from.address, people(m.to as Person[]), people(m.cc as Person[]), people(m.bcc as Person[]),
+        m.receivedAt, m.direction === "outbound" ? "sent" : "received", m.from.name, m.from.address, ...recipients(m.to as Person[]), people(m.cc as Person[]), people(m.bcc as Person[]),
         m.subject, m.body, files.get(m.id)?.join("; "), m.folder, m.status, m.accountEmail, m.threadId,
       ]);
     }
