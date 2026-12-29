@@ -1,4 +1,5 @@
 import { Injectable } from "@nestjs/common";
+import { hasSearchOperators, parseSearch } from "@theaiinc/missive-core";
 import { createHash } from "node:crypto";
 import { PostgresService } from "./postgres.service";
 import { currentUser } from "../request-context";
@@ -49,7 +50,15 @@ export const MISSIVE_LIST_COLUMNS = `id, thread_id, channel, direction, provider
  * row last changed and how many files it has: files can arrive after the
  * message (attachments backfill) without changing the row.
  */
-type SearchEntry = { stamp: string; text: string; from: string; to: string[] };
+/** What typed letters find (StorageService.suggest). */
+export interface SearchSuggestions {
+  people: { name?: string; address: string; from: number; to: number }[];
+  subjects: { subject: string; count: number }[];
+  files: { name: string; count: number }[];
+  categories: { name: string; count: number }[];
+}
+
+type SearchEntry = { stamp: string; text: string; from: string; to: string[]; subject: string; shownSubject: string; files: string[]; shownFrom: string; shownTo: string[] };
 /** Shared by every user; keys are owner_id:message id. */
 const searchCache = new Map<string, SearchEntry>();
 /** ~4 KB a message: about 200 MB at most before it starts over. */
@@ -78,10 +87,19 @@ function toSearchEntry(r: any, stamp: string, files: string[] = []): SearchEntry
     .join("\n")
     .toLowerCase();
   // The from and to filters take a name as well as an address.
-  const person = (name: unknown, address: unknown) => `${name ?? ""} <${address ?? ""}>`.toLowerCase();
+  const shown = (name: unknown, address: unknown) => `${name ?? ""} <${address ?? ""}>`;
+  const person = (name: unknown, address: unknown) => shown(name, address).toLowerCase();
+  const shownTo = Array.isArray(recipients)
+    ? recipients.map((x: any) => shown(x?.name, x?.address ?? (typeof x === "string" ? x : "")))
+    : [];
   return {
     stamp,
     text,
+    subject: String(r.subject ?? "").toLowerCase(),
+    shownSubject: String(r.subject ?? ""),
+    shownFrom: shown(r.sender_name, r.sender_address),
+    shownTo,
+    files,
     from: person(r.sender_name, r.sender_address),
     to: Array.isArray(recipients) ? recipients.map((x: any) => person(x?.name, x?.address ?? (typeof x === "string" ? x : ""))) : [],
   };
@@ -404,7 +422,18 @@ export class StorageService {
 
   // ── Search ──
 
-  async search(query: SearchQuery): Promise<SearchResult> {
+  async search(input: SearchQuery): Promise<SearchResult> {
+    // Operators typed in the box (from:, subject:, has:attachment, ...) become filters.
+    const parsed = parseSearch(input.query ?? "");
+    const query: SearchQuery = {
+      ...input,
+      query: parsed.text,
+      folder: parsed.folder ?? input.folder,
+      status: parsed.status ?? input.status,
+      after: parsed.after ?? input.after,
+      before: parsed.before ? `${parsed.before}T00:00:00Z` : input.before,
+    };
+    const ops = hasSearchOperators(parsed) ? parsed : undefined;
     const conditions: string[] = [];
     const params: any[] = [];
     let idx = 1;
@@ -464,7 +493,7 @@ export class StorageService {
     const text = query.query?.trim().toLowerCase();
     const from = query.from?.trim().toLowerCase();
     const to = query.to?.trim().toLowerCase();
-    if (text || from || to) {
+    if (text || from || to || ops) {
       // Content columns are encrypted, so the database can't match them.
       // SQL narrows by folder, channel, dates, ... (cheap: ids only), and the
       // text is matched against the decrypted search index, which only has to
@@ -474,11 +503,20 @@ export class StorageService {
         ? where
         : `${where ? `${where} AND` : "WHERE"} folder <> 'spam' AND status <> 'deleted'`;
       const candidates = await this.searchIndex(scope, params);
+      const all = (want: string[], has: (v: string) => boolean) => want.every(has);
       const matches = candidates.filter(
         (c) =>
-          (!text || c.entry.text.includes(text)) &&
+          (!text || text.split(/\s+/).every((w) => c.entry.text.includes(w))) &&
           (!from || c.entry.from.includes(from)) &&
-          (!to || c.entry.to.some((address) => address.includes(to))),
+          (!to || c.entry.to.some((address) => address.includes(to))) &&
+          (!ops ||
+            (all(ops.from, (v) => c.entry.from.includes(v)) &&
+              all(ops.to, (v) => c.entry.to.some((t) => t.includes(v))) &&
+              all(ops.subject, (v) => c.entry.subject.includes(v)) &&
+              all(ops.body, (v) => c.entry.text.includes(v)) &&
+              all(ops.filename, (v) => c.entry.files.some((f) => f.toLowerCase().includes(v))) &&
+              (!ops.hasAttachment || c.files > 0) &&
+              all(ops.category, (v) => (c.classification ?? "").toLowerCase() === v))),
       );
       total = matches.length;
       missives = await this.listByIds(
@@ -514,9 +552,9 @@ export class StorageService {
   private async searchIndex(
     scope: string,
     params: any[],
-  ): Promise<{ id: string; entry: SearchEntry }[]> {
+  ): Promise<{ id: string; entry: SearchEntry; files: number; classification?: string }[]> {
     const { rows } = await this.pg.query(
-      `SELECT id, owner_id, updated_at,
+      `SELECT id, owner_id, updated_at, classification,
               (SELECT COUNT(*) FROM attachments a WHERE a.missive_id = missives.id)::int AS files
          FROM missives ${scope} ORDER BY received_at DESC`,
       params,
@@ -555,8 +593,82 @@ export class StorageService {
       }
     }
     return rows
-      .map((r: any) => ({ id: r.id as string, entry: searchCache.get(key(r))! }))
+      .map((r: any) => ({
+        id: r.id as string,
+        entry: searchCache.get(key(r))!,
+        files: Number(r.files ?? 0),
+        classification: (r.classification ?? undefined) as string | undefined,
+      }))
       .filter((c) => c.entry);
+  }
+
+  /**
+   * What a few typed letters find, for the search box's suggestions: the
+   * people, subjects, attachment names and categories that contain them,
+   * most frequent first.
+   */
+  async suggest(typed: string): Promise<SearchSuggestions> {
+    const q = typed.trim().toLowerCase();
+    const empty: SearchSuggestions = { people: [], subjects: [], files: [], categories: [] };
+    if (q.length < 2) return empty;
+    // Newest first, so each match weighs less the older its message is:
+    // someone written to this week beats a sender from two years ago.
+    const candidates = await this.searchIndex("WHERE folder <> 'spam' AND status <> 'deleted'", []);
+    const weight = (i: number) => 1 / (1 + i / 100);
+    type Hit = { score: number; count: number };
+    const people = new Map<string, Hit & { name?: string; address: string; from: number; to: number }>();
+    const subjects = new Map<string, Hit & { subject: string }>();
+    const files = new Map<string, Hit & { name: string }>();
+    const categories = new Map<string, Hit & { name: string }>();
+    const bump = <T extends Hit>(map: Map<string, T>, key: string, make: () => T, w: number) => {
+      const e = map.get(key) ?? make();
+      e.score += w;
+      e.count++;
+      map.set(key, e);
+      return e;
+    };
+    const unprefixed = (s: string) => s.replace(/^((re|fwd?|aw|sv)\s*:\s*)+/i, "").trim();
+    candidates.forEach((c, i) => {
+      const w = weight(i);
+      const person = (who: string, role: "from" | "to") => {
+        if (!who.toLowerCase().includes(q)) return;
+        const m = /^(.*) <(.*)>$/.exec(who);
+        const address = (m?.[2] ?? who).trim().toLowerCase();
+        if (!address) return;
+        const name = m?.[1]?.trim() || undefined;
+        const p = bump(people, address, () => ({ address, name, from: 0, to: 0, score: 0, count: 0 }), w);
+        p.name ??= name;
+        p[role]++;
+      };
+      person(c.entry.shownFrom, "from");
+      for (const t of c.entry.shownTo) person(t, "to");
+      if (c.entry.subject.includes(q)) {
+        bump(subjects, unprefixed(c.entry.subject), () => ({ subject: unprefixed(c.entry.shownSubject), score: 0, count: 0 }), w);
+      }
+      for (const f of c.entry.files) {
+        if (f.toLowerCase().includes(q)) bump(files, f.toLowerCase(), () => ({ name: f, score: 0, count: 0 }), w);
+      }
+      const cat = c.classification?.toLowerCase();
+      if (cat?.includes(q)) bump(categories, cat, () => ({ name: cat, score: 0, count: 0 }), w);
+    });
+    // A word that starts with what's typed ("mai" → "Mai Tran") beats one
+    // that only contains it ("Germaine"); then the weighted count.
+    const starts = (v: string) => v.toLowerCase().split(/[\s.@_<>()-]+/).some((word) => word.startsWith(q));
+    const top = <T extends Hit>(xs: Iterable<T>, text: (x: T) => string, n: number) =>
+      [...xs]
+        .map((x) => ({ x, s: x.score * (starts(text(x)) ? 4 : 1) }))
+        .sort((a, b) => b.s - a.s)
+        .slice(0, n)
+        .map(({ x }) => {
+          const { score: _score, ...rest } = x;
+          return rest;
+        });
+    return {
+      people: top(people.values(), (p) => `${p.name ?? ""} ${p.address}`, 3),
+      subjects: top(subjects.values(), (s) => s.subject, 3),
+      files: top(files.values(), (f) => f.name, 2),
+      categories: top(categories.values(), (c) => c.name, 2),
+    };
   }
 
   /**

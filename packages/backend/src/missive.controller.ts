@@ -64,6 +64,12 @@ export class MissiveController {
     return { missives: await Promise.all(missives.map(async (m) => ({ ...m, notification: await this.push.describe(m).catch(() => undefined) }))) };
   }
 
+  /** Suggestions for the search box: who, which subjects, files and categories the typed letters find. */
+  @Get("search/suggest")
+  async suggestSearch(@Query("q") q?: string) {
+    return this.storage.suggest(String(q ?? "").slice(0, 200));
+  }
+
   @Get("search")
   async handleSearch(
     @Query("query") query?: string,

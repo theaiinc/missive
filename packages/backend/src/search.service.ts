@@ -1,5 +1,6 @@
 import { Injectable, Logger } from "@nestjs/common";
 import type { SearchQuery, SearchResult } from "@theaiinc/missive-core";
+import { gmailSearch, parseSearch } from "@theaiinc/missive-core";
 import { StorageService } from "./storage/storage.service";
 import { SyncService } from "./sync.service";
 import { currentUser } from "./request-context";
@@ -35,7 +36,8 @@ export class SearchService {
    * matches Missive doesn't have yet (older or archived mail).
    */
   async search(query: SearchQuery): Promise<SearchResult> {
-    const text = query.query?.trim();
+    // Gmail knows from:, subject:, has:attachment, ... but not Missive's categories or folders.
+    const text = gmailSearch(parseSearch(query.query ?? "")).trim();
     const user = currentUser();
     let lookingUp = false;
     if (text && text.length >= 3 && !query.offset && user && query.folder !== "spam") {

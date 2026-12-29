@@ -60,6 +60,8 @@ Instead of jumping between Gmail, Outlook, Slack, and your CRM, Missive gives yo
 - **Inbox with infinite scroll** — Folder-based views with pagination
 - **Thread view** — Full conversation timeline with HTML email rendering
 - **Search** — Combined keyword + AI semantic search with smart debouncing
+  - Operators, as in Gmail: `from:`, `to:`, `subject:`, `body:` (or `desc:`), `has:attachment`, `filename:`, `category:`, `is:unread`, `after:`/`before:` (YYYY-MM-DD), `in:<folder>`. A value with spaces goes in quotes: `subject:"weekly report"`.
+  - Suggestions as you type: the people, subjects, attachment names and categories your mail has for the letters typed (the few most relevant, from `GET /api/v1/search/suggest?q=`), plain words read as operators ("invoices from dana with attachments" → `category:invoice from:dana has:attachment`), and recent searches (kept in the browser).
 - **Notification panel** — Real-time bell icon with unread count, toasts, and browser notifications
 - **Dark mode** — System-aware theme with manual toggle
 - **Connection status** — Sync timestamps and account management in Settings
