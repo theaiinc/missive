@@ -13,7 +13,7 @@ const PUBLIC = [/^\/auth\//, /^\/api\/v1\/health$/,
   // A connected app trades its one-time code (and PKCE verifier) for its token, server to server (api-token-grant.ts).
   /^\/api\/v1\/api-tokens\/grant\/token$/, /^\/api\/v1\/inbound$/, /^\/api\/v1\/hooks\/(wecom|zalo)\/[\w-]+$/];
 
-/** Never with a personal API token: managing the tokens themselves, and administration. */
+/** Never with a personal API token: managing the tokens themselves, and administration (but see ADMIN_TOKEN_ROUTES). */
 const SESSION_ONLY = [/^\/api\/v1\/api-tokens(\/|$)/i, /^\/api\/v1\/admin(\/|$)/i];
 
 const SIGN_IN_REQUIRED = { error: "Sign in required", signIn: "/auth/login" };
@@ -25,6 +25,26 @@ export const readTokenAllowed = (method: string, path: string) =>
 /** What a "send" token may do: what a read-only one may, and send a new email (mailbox.controller.ts keeps it to one person, no files). */
 export const sendTokenAllowed = (method: string, path: string) =>
   readTokenAllowed(method, path) || (method === "POST" && path === "/api/v1/send");
+
+/**
+ * What an "admin" token may do (the admin command line and MCP server,
+ * packages/admin-cli): hosted domains and email groups, nothing else, not even
+ * reading mail. The handlers still check the owner's admin rights and
+ * organizations on every request (admin.controller.ts AdminAccess).
+ */
+const ADMIN_TOKEN_ROUTES: [string, RegExp][] = [
+  ["GET", /^\/api\/v1\/admin\/domains$/],
+  ["POST", /^\/api\/v1\/admin\/domains$/],
+  ["GET", /^\/api\/v1\/admin\/groups$/],
+  ["POST", /^\/api\/v1\/admin\/groups$/],
+  ["PATCH", /^\/api\/v1\/admin\/groups\/[^/]+$/],
+  ["DELETE", /^\/api\/v1\/admin\/groups\/[^/]+$/],
+  ["PUT", /^\/api\/v1\/admin\/groups\/[^/]+\/members\/[^/]+$/],
+  ["DELETE", /^\/api\/v1\/admin\/groups\/[^/]+\/members\/[^/]+$/],
+];
+
+export const adminTokenAllowed = (method: string, path: string) =>
+  ADMIN_TOKEN_ROUTES.some(([m, route]) => m === method && route.test(path)) || (method === "DELETE" && path === SELF_REVOKE_PATH);
 
 /** Pages a browser opens directly (api-token-grant.ts): signed out, sign in and come back instead of a 401. */
 const SIGN_IN_PAGES = [/^\/api\/v1\/api-tokens\/grant$/];
@@ -73,7 +93,8 @@ export class AuthMiddleware implements NestMiddleware {
 
     const bearer = req.headers.authorization?.match(/^Bearer\s+(\S+)\s*$/i)?.[1];
     if (bearer?.startsWith(TOKEN_PREFIX)) {
-      if (SESSION_ONLY.some((p) => p.test(path))) {
+      // Session-only routes stay closed to tokens, except the admin routes an "admin" token has (checked below).
+      if (SESSION_ONLY.some((p) => p.test(path)) && !adminTokenAllowed(req.method, path)) {
         res.status(403).json({ error: "Not available with an API token" });
         return;
       }
@@ -81,6 +102,15 @@ export class AuthMiddleware implements NestMiddleware {
       const owner = token ? await this.userFor(token.userId) : null;
       if (!owner) {
         res.status(401).json(SIGN_IN_REQUIRED);
+        return;
+      }
+      // An admin token: hosted domains and groups only. Any other token: never the admin API.
+      if (token!.scope === "admin" && !adminTokenAllowed(req.method, path)) {
+        res.status(403).json({ error: "This token can only manage hosted domains and groups" });
+        return;
+      }
+      if (token!.scope !== "admin" && SESSION_ONLY.some((p) => p.test(path))) {
+        res.status(403).json({ error: "Not available with an API token" });
         return;
       }
       // A read-only token (an app connected through the grant page): reading, and revoking itself.

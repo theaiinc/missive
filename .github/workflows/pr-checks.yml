@@ -27,6 +27,9 @@ jobs:
       - name: Run backend tests
         run: pnpm --filter @theaiinc/missive-backend test
 
+      - name: Check and test the admin command line
+        run: pnpm --filter @theaiinc/missive-admin lint && pnpm --filter @theaiinc/missive-admin test
+
       - name: Run web tests
         run: pnpm --filter @theaiinc/missive-web test
 

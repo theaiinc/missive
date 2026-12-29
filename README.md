@@ -214,7 +214,8 @@ curl -H "Authorization: Bearer msv_..." "https://missive.theaiinc.com/api/v1/sea
 A token acts as you on the API, e.g. `GET /api/v1/me`, `/search`, `/thread/:id`, `/thread/:id/missives`,
 `/missive/:id`, `/recent-missives`, `/digest`, `/organizations`, `/projects`. Unknown or revoked tokens get
 `401 {"error":"Sign in required"}`. A token can't manage tokens (`/api/v1/api-tokens`) or use the admin
-console API (`/api/v1/admin/*`): those return 403 and need the signed-in session.
+console API (`/api/v1/admin/*`): those return 403 and need the signed-in session. The one exception is an
+admin token from `missive-admin login` (below), which reaches only the hosted-domain and group routes.
 
 Token endpoints (session cookie only): `GET /api/v1/api-tokens` lists your live tokens (name, prefix, created,
 last used), `POST /api/v1/api-tokens` with `{"name": "..."}` creates one and returns the token once, and
@@ -253,6 +254,68 @@ token Aegis returns (a JWT, `Authorization: Bearer eyJ…`).
 Aegis needs the resource in its `OIDC_RESOURCE_SERVERS`:
 `{"resource":"https://missive.theaiinc.com/api","scope":"missive:read","name":"Missive"}`. The connecting
 app's Aegis client must be in Missive's tenant, so your Aegis account there is the one that signs in.
+
+### Managing hosted mail from a terminal or an agent (`missive-admin`)
+
+`packages/admin-cli` is a command line and an MCP server for the hosted-mail part of the admin console:
+hosted domains, and email groups (shared inboxes such as `hey@loftcheck.com`) and their members. It does what
+the console does, with the same limits: you only see and change the organizations you administer in Aegis.
+
+```bash
+pnpm install && pnpm --filter @theaiinc/missive-admin build
+alias missive-admin="node $PWD/packages/admin-cli/dist/cli.js"
+
+missive-admin login                                   # browser: Aegis sign-in, then Allow
+missive-admin domains                                 # list hosted domains
+missive-admin domains add loftcheck.com               # host a domain (platform admins)
+missive-admin groups                                  # groups and their members
+missive-admin groups create hey@loftcheck.com --name "Loftcheck support"
+missive-admin members add hey@loftcheck.com ann@theaiinc.com --role owner
+missive-admin members role hey@loftcheck.com ann@theaiinc.com moderator
+missive-admin members remove hey@loftcheck.com ann@theaiinc.com
+missive-admin groups rename hey@loftcheck.com --name "Support"
+missive-admin groups delete hey@loftcheck.com --yes
+missive-admin logout                                  # revoke the token and forget it
+```
+
+A group is named by its address or its id. A person is named by their sign-in email, one of their mailbox
+addresses, or their id; they need to have signed in to Missive once. Roles: `owner` and `moderator` may send
+as the group, `member` only receives its mail. Add `--json` to any command for the API's JSON, and `--url` (or
+`MISSIVE_URL`) for another deployment, such as staging.
+
+**Signing in.** There is no password. `missive-admin login` opens
+`/api/v1/api-tokens/grant?callback=http://127.0.0.1:51825/callback&state=…&scope=admin&name=Missive%20admin%20CLI`.
+You sign in with Aegis as usual; the page is only offered to an admin and asks to allow an **admin token**.
+Allow hands the token to the command line's loopback listener in the URL fragment, the same way as Arcana's flow
+above (only that exact callback is accepted for an admin token). It is saved in
+`~/.config/missive/admin.json` (mode 0600), or set `MISSIVE_ADMIN_TOKEN` instead, for example from Arcana. It
+appears in **Settings → API tokens** and is revoked there or with `missive-admin logout`.
+
+An admin token (scope `admin`, migration `045_api_token_admin_scope.sql`) can only call:
+
+| Route | What it does |
+| --- | --- |
+| `GET /api/v1/admin/domains` | hosted domains in your organizations |
+| `POST /api/v1/admin/domains` `{"name"}` | host a domain; platform admins only |
+| `GET /api/v1/admin/groups` | groups in your organizations, with members |
+| `POST /api/v1/admin/groups` `{"address","name"?}` | create a group |
+| `PATCH /api/v1/admin/groups/:group` `{"name"}` | rename a group |
+| `DELETE /api/v1/admin/groups/:group` | delete a group |
+| `PUT /api/v1/admin/groups/:group/members/:person` `{"role"}` | add a member or change their role |
+| `DELETE /api/v1/admin/groups/:group/members/:person` | remove a member |
+| `DELETE /api/v1/token` | revoke itself |
+
+Everything else, reading mail included, gets 403. Every call checks again that the token's owner is still an
+admin, and of the domain's organization (`AdminAccess.coversDomain`, as the console does). The console uses
+the same routes with its session. Hosting a domain only adds it to Missive. Mail reaches it once Cloudflare
+Email Routing sends the domain's addresses to the `missive` Worker and Email Sending is on for it.
+
+**As MCP tools.** `missive-admin mcp` serves the same operations over stdio: `list_domains`, `add_domain`,
+`list_groups`, `create_group`, `set_group_member`, `remove_group_member` and `delete_group`. Log in first, then:
+
+```bash
+claude mcp add missive-admin -- node /path/to/missive/packages/admin-cli/dist/cli.js mcp
+```
 
 ## Architecture Philosophy
 

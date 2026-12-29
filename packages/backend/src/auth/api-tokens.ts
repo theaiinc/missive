@@ -21,10 +21,12 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  * or "read": only the read routes an Aegis missive:read token has
  * (aegis-bearer.ts), and revoking itself. Migration 040_api_token_scope.sql.
  * "send" is "read" and sending a new email to one person (migration 043).
+ * "admin" reaches only the admin API's hosted-domain and group routes, for
+ * the admin command line and MCP server (migration 045, auth.middleware.ts).
  */
-export type ApiTokenScope = "full" | "read" | "send";
+export type ApiTokenScope = "full" | "read" | "send" | "admin";
 /** A stored scope; one this build doesn't know gets the least, never "full". */
-const scopeOf = (v: unknown): ApiTokenScope => (v === "full" || v === "send" ? v : "read");
+const scopeOf = (v: unknown): ApiTokenScope => (v === "full" || v === "send" || v === "admin" ? v : "read");
 export type TokenOwner = { userId: string; scope: ApiTokenScope };
 
 export const generateApiToken = () => `${TOKEN_PREFIX}${randomBytes(32).toString("base64url")}`;
