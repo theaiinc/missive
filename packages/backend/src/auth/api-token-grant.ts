@@ -5,6 +5,7 @@ import { CreateApiTokenRequestSchema } from "@theaiinc/missive-core";
 import { ApiTokensService, type ApiTokenScope } from "./api-tokens";
 import { decrypt, encrypt, pkceChallenge, seal, unseal } from "./session";
 import { requireSessionUser } from "../request-context";
+import { UsersService } from "../users.service";
 
 /**
  * Handing a personal API token to Arcana on the person's own computer
@@ -113,6 +114,21 @@ export function arcanaCallback(callback: unknown): string | null {
   return m && ARCANA_PORTS.includes(Number(m[1])) ? callback : null;
 }
 
+/**
+ * The admin command line's loopback port (packages/admin-cli, `missive-admin
+ * login`). With `scope=admin` the loopback page mints an "admin" token instead:
+ * only for this callback, and only for someone who is an admin right then.
+ */
+export const ADMIN_CLI_PORTS = [51825];
+const ADMIN_CLI_NAME = "Missive admin CLI";
+
+/** The callback when it is the admin command line's own loopback listener, else null. */
+export function adminCliCallback(callback: unknown): string | null {
+  if (typeof callback !== "string") return null;
+  const m = /^http:\/\/127\.0\.0\.1:(\d{2,5})\/callback$/.exec(callback);
+  return m && ADMIN_CLI_PORTS.includes(Number(m[1])) ? callback : null;
+}
+
 export const validState = (state: unknown): state is string => typeof state === "string" && STATE.test(state);
 
 /** Where the browser goes after Allow (a token) or Cancel (an error): the fragment never reaches a server. */
@@ -149,7 +165,15 @@ function noStore(res: Response, nonce: string) {
 
 @Controller("api/v1/api-tokens/grant")
 export class ApiTokenGrantController {
-  constructor(private readonly tokens: ApiTokensService) {}
+  constructor(
+    private readonly tokens: ApiTokensService,
+    private readonly users?: UsersService,
+  ) {}
+
+  /** Whether the signed-in person administers anything right now. */
+  private async isAdmin(userId: string): Promise<boolean> {
+    return !!(await this.users?.adminScope(userId));
+  }
 
   /** The confirmation page. Signed out, the middleware has already sent the browser to sign in. */
   @Get()
@@ -163,10 +187,11 @@ export class ApiTokenGrantController {
     @Query("code_challenge") challenge?: string,
     @Query("code_challenge_method") challengeMethod?: string,
     @Query("scope") rawScope?: string,
-  ): void {
+  ): void | Promise<void> {
     const nonce = randomBytes(16).toString("base64");
     noStore(res, nonce);
     if (clientId !== undefined) return this.askForClient(res, nonce, clientId, rawCallback, state, challenge, challengeMethod, rawScope);
+    if (rawScope === "admin") return this.askForAdmin(res, nonce, rawCallback, state, rawName);
     const callback = arcanaCallback(rawCallback);
     const app = rawApp && APP.test(rawApp) ? rawApp : DEFAULT_APP;
     const name = CreateApiTokenRequestSchema.safeParse({ name: rawName ?? app });
@@ -185,6 +210,46 @@ export class ApiTokenGrantController {
     res.type("html").send(page(`Allow ${app}?`, `<h1>Allow ${esc(app)} to use your Missive account?</h1>
 <p><b>${esc(app)}</b> on this computer (port ${esc(port)}) wants a personal API token named <b>${esc(name.data.name)}</b> for <b>${esc(user.email)}</b>.</p>
 <p>It can read and act on your mail as you until you revoke it in Settings &rarr; API tokens. Only allow it if you just started this from ${esc(app)}.</p>
+<div class="row"><a class="btn" id="deny" href="${esc(cancel)}">Deny</a><button class="primary" id="allow">Allow</button></div>
+<p id="m"></p>
+<script nonce="${nonce}">
+document.getElementById("allow").onclick = async function () {
+  this.disabled = true;
+  try {
+    const r = await fetch("/api/v1/api-tokens/grant", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify({ grant: ${grantJs} }) });
+    if (!r.ok) throw new Error(String(r.status));
+    const { redirect } = await r.json();
+    location.replace(redirect);
+  } catch (e) {
+    this.disabled = false;
+    document.getElementById("m").textContent = "That did not work (" + e.message + "). Reload this page and try again.";
+  }
+};
+</script>`, nonce));
+  }
+
+  /** The confirmation page for the admin command line: an "admin" token, for admins only. */
+  private async askForAdmin(res: Response, nonce: string, rawCallback?: string, state?: string, rawName?: string): Promise<void> {
+    const callback = adminCliCallback(rawCallback);
+    const name = CreateApiTokenRequestSchema.safeParse({ name: rawName ?? ADMIN_CLI_NAME });
+    if (!callback || !validState(state) || !name.success) {
+      res.status(400).type("html").send(page("Invalid request", "<h1>This link is not valid</h1><p>Run <b>missive-admin login</b> again.</p>", nonce));
+      return;
+    }
+    const user = requireSessionUser();
+    if (!(await this.isAdmin(user.id))) {
+      res.status(403).type("html").send(page("Admins only", `<h1>Admins only</h1><p><b>${esc(user.email)}</b> isn't an admin of any organization in Missive.</p>`, nonce));
+      return;
+    }
+    const grant: Grant = {
+      purpose: PURPOSE, userId: user.id, callback, state, name: name.data.name, exp: Date.now() + GRANT_MINUTES * 60_000, scope: "admin",
+    };
+    const port = new URL(callback).port;
+    const cancel = callbackUrl(callback, state, { error: "access_denied" });
+    const grantJs = JSON.stringify(seal(grant)).replace(/</g, "\\u003c");
+    res.type("html").send(page("Allow the Missive admin command line?", `<h1>Allow the Missive admin command line to manage mail hosting as you?</h1>
+<p><b>missive-admin</b> on this computer (port ${esc(port)}) wants an admin API token named <b>${esc(name.data.name)}</b> for <b>${esc(user.email)}</b>.</p>
+<p>It can list and add hosted domains, and create, change and delete email groups and their members, in the organizations you administer. It can't read or send mail. It works until you revoke it in Settings &rarr; API tokens, or stop being an admin. Only allow it if you just ran <b>missive-admin login</b>.</p>
 <div class="row"><a class="btn" id="deny" href="${esc(cancel)}">Deny</a><button class="primary" id="allow">Allow</button></div>
 <p id="m"></p>
 <script nonce="${nonce}">
@@ -266,6 +331,16 @@ document.getElementById("allow").onclick = async function () {
         exp: Date.now() + CODE_MINUTES * 60_000,
       };
       return { redirect: clientRedirect(found.callback, grant.state, { code: encrypt(code, CODE_KEY) }) };
+    }
+    if (grant.scope === "admin") {
+      const callback = adminCliCallback(grant.callback);
+      const name = CreateApiTokenRequestSchema.safeParse({ name: grant.name });
+      if (grant.purpose !== PURPOSE || grant.userId !== user.id || !callback || !validState(grant.state) || !name.success) {
+        throw new BadRequestException("Invalid grant");
+      }
+      if (!(await this.isAdmin(user.id))) throw new ForbiddenException("Admins only");
+      const { token } = await this.tokens.create(name.data.name, "admin");
+      return { redirect: callbackUrl(callback, grant.state, { token }) };
     }
     const callback = arcanaCallback(grant.callback);
     const name = CreateApiTokenRequestSchema.safeParse({ name: grant.name });
