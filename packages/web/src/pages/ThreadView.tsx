@@ -18,6 +18,7 @@ import { useAccountColors } from "@/hooks/useAccountColors";
 import { TranslateBar, TranslatedBody, type Translation } from "@/components/Translate";
 import { remoteImageUrls, rewriteImages, signImageUrls } from "@/lib/emailImages";
 import { ApiError } from "@/lib/api";
+import { useVerificationCode, VerificationCodeBar } from "@/components/VerificationCode";
 
 async function fetchThread(
   id: string
@@ -241,6 +242,7 @@ function DraftCard({ draft }: { draft: StoredDraft }) {
 function EmailCard({ missive, drafts }: { missive: Missive; drafts: StoredDraft[] }) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [translation, setTranslation] = useState<Translation | null>(null);
+  const verification = useVerificationCode(missive);
 
   // Remote images stay hidden (no tracking pixels) until shown or the sender is trusted;
   // shown ones load through Missive's proxy (lib/emailImages.ts).
@@ -389,6 +391,7 @@ function EmailCard({ missive, drafts }: { missive: Missive; drafts: StoredDraft[
         </div>
       </div>
       <Separator />
+      {verification && <VerificationCodeBar found={verification} />}
       <TranslateBar missiveId={missive.id} translation={translation} onTranslation={setTranslation} />
       {remote.length > 0 && !wantImages && !translation && (
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 py-2 text-xs text-muted-foreground border-b border-border">
