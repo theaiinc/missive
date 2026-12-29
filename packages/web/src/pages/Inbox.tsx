@@ -1,5 +1,6 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { MissiveCodeChip } from "@/components/VerificationCode";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useEffect, useRef, useState, useCallback } from "react";
 import type { Missive, Folder } from "@theaiinc/missive-core";
@@ -765,6 +766,7 @@ export function Inbox() {
                   </div>
                 </div>
                 <div className="flex items-center gap-2 flex-shrink-0 mt-1">
+                  <MissiveCodeChip missive={missive} />
                   <span className="text-xs text-muted-foreground whitespace-nowrap">
                     {new Date(missive.receivedAt).toLocaleDateString(undefined, {
                       month: "short",
