@@ -8,9 +8,12 @@ const __dirname = fileURLToPath(new URL(".", import.meta.url));
 export default defineConfig({
   plugins: [react()],
   resolve: {
-    alias: {
-      "@": path.resolve(__dirname, "./src"),
-    },
+    alias: [
+      { find: "@", replacement: path.resolve(__dirname, "./src") },
+      // The shared package's source, not its CommonJS build: the page imports
+      // code from it (the search operators), and Vite serves only ES modules.
+      { find: /^@theaiinc\/missive-core$/, replacement: path.resolve(__dirname, "../core/src/index.ts") },
+    ],
   },
   server: {
     port: 5173,

@@ -43,6 +43,9 @@ const mail = [
 // Files on m2, its name encrypted like the rest.
 const files = [{ missive_id: "m2", owner_id: owner, filename: enc("Q3-Contract-Final.pdf") }];
 
+// Categories are stored as they are (not encrypted).
+const categories: Record<string, string> = { m1: "invoice", m3: "newsletter" };
+
 function fakePg() {
   const query = vi.fn(async (sql: string, params?: any[]) => {
     if (/FROM threads/.test(sql)) return { rows: [] };
@@ -50,7 +53,7 @@ function fakePg() {
       return { rows: files.filter((f) => params![0].includes(f.missive_id)).map((f) => ({ ...f })) };
     }
     if (/AS files/.test(sql)) {
-      return { rows: mail.map((m) => ({ id: m.id, owner_id: m.owner_id, updated_at: m.updated_at, files: files.filter((f) => f.missive_id === m.id).length })) };
+      return { rows: mail.map((m) => ({ id: m.id, owner_id: m.owner_id, updated_at: m.updated_at, classification: categories[m.id], files: files.filter((f) => f.missive_id === m.id).length })) };
     }
     const ids: string[] | undefined = /id = ANY/.test(sql) ? params![0] : undefined;
     const rows = mail.filter((m) => !ids || ids.includes(m.id));
@@ -97,6 +100,39 @@ describe("message search", () => {
     const storage = new StorageService({ query: fakePg() } as never);
     const found = await storage.searchByTerms(searchTerms("Find the invoice email from Acme"));
     expect(found.map((m) => m.id)).toEqual(["m1", "m3"]);
+  });
+
+  it("reads operators typed in the box", async () => {
+    const storage = new StorageService({ query: fakePg() } as never);
+    const ids = async (q: string) => (await storage.search({ query: q })).missives.map((m) => m.id);
+    expect(await ids("from:dana")).toEqual(["m2"]);
+    expect(await ids("subject:invoice")).toEqual(["m1"]);
+    // "invoice" is in m3's body, not its subject.
+    expect(await ids("body:invoice")).toEqual(["m1", "m3"]);
+    expect(await ids("desc:redesign")).toEqual(["m3"]);
+    expect(await ids("has:attachment")).toEqual(["m2"]);
+    expect(await ids("filename:pdf")).toEqual(["m2"]);
+    expect(await ids("category:invoice")).toEqual(["m1"]);
+    expect(await ids("acme category:newsletter")).toEqual(["m3"]);
+    expect(await ids("from:acme has:attachment")).toEqual([]);
+  });
+
+  it("matches every word, not the words in order", async () => {
+    const storage = new StorageService({ query: fakePg() } as never);
+    expect((await storage.search({ query: "friday pay" })).missives.map((m) => m.id)).toEqual(["m1"]);
+  });
+
+  it("suggests the few people, subjects, files and categories the letters find", async () => {
+    const storage = new StorageService({ query: fakePg() } as never);
+    const s = await storage.suggest("dana");
+    expect(s.people).toEqual([{ name: "Dana Lee", address: "dana@example.com", from: 1, to: 0, count: 1 }]);
+    expect((await storage.suggest("contract")).files).toEqual([{ name: "Q3-Contract-Final.pdf", count: 1 }]);
+    expect((await storage.suggest("news")).categories).toEqual([{ name: "newsletter", count: 1 }]);
+    expect((await storage.suggest("weekly")).subjects).toEqual([{ subject: "Weekly digest", count: 1 }]);
+    // A word starting with the letters comes before one that only contains them.
+    const acme = await storage.suggest("acme");
+    expect(acme.people[0]!.address).toBe("billing@acme.com");
+    expect((await storage.suggest("a")).people).toEqual([]);
   });
 
   it("drops filler words from an AI search question", () => {

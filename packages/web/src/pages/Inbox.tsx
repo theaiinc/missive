@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { useEffect, useRef, useState, useCallback } from "react";
+import { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import type { Missive, Folder } from "@theaiinc/missive-core";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -16,6 +16,8 @@ import { NotificationPanel } from "@/components/NotificationPanel";
 import { colorOptions } from "@/hooks/useAccountColors";
 import { apiJson } from "@/lib/api";
 import { useDrafts } from "@/pages/Drafts";
+import { SearchSuggestionList, useSearchSuggestions } from "@/components/SearchSuggestions";
+import { forgetSearch, readNaturalSearch, recentSearches, rememberSearch, type Suggestion } from "@/lib/searchSuggest";
 
 // ── Deterministic org color generator (fallback) ──
 const ORG_PALETTE = [
@@ -99,6 +101,10 @@ export function Inbox() {
   // ── Search state ──
   const [searchQuery, setSearchQuery] = useState("");
   const [activeSearch, setActiveSearch] = useState("");
+  // Suggestions under the box: open while it has focus.
+  const [suggestOpen, setSuggestOpen] = useState(false);
+  const [suggestIdx, setSuggestIdx] = useState(-1);
+  const [recent, setRecent] = useState<string[]>(recentSearches);
   const [orgFilter, setOrgFilter] = useState("");
   // "Unread only", remembered on this device.
   const [unreadOnly, setUnreadOnly] = useState(() => {
@@ -233,13 +239,49 @@ export function Inbox() {
     return () => cancelDebounce();
   }, [searchQuery, semantic, doSearch, cancelDebounce]);
 
+  const pickSuggestion = (s: Suggestion) => {
+    setSearchQuery(s.query);
+    setSuggestIdx(-1);
+    searchInputRef.current?.focus();
+    // "from:" waits for its value; anything else searches now.
+    if (s.partial) return;
+    setSuggestOpen(false);
+    setRecent(rememberSearch(s.query));
+    doSearch(s.query.trim());
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    const showing = suggestOpen && suggestions.length > 0;
+    if (showing && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      e.preventDefault();
+      const n = suggestions.length;
+      setSuggestIdx((i) => (e.key === "ArrowDown" ? (i + 1) % n : i <= 0 ? n - 1 : i - 1));
+      return;
+    }
+    if (showing && e.key === "Tab" && !e.shiftKey && suggestIdx >= 0) {
+      // Tab fills the box with the chosen row, to keep typing after it.
+      e.preventDefault();
+      setSearchQuery(suggestions[suggestIdx]!.query);
+      setSuggestIdx(-1);
+      return;
+    }
     if (e.key === "Enter") {
+      if (showing && suggestIdx >= 0) {
+        e.preventDefault();
+        pickSuggestion(suggestions[suggestIdx]!);
+        return;
+      }
       const trimmed = searchQuery.trim();
       if (trimmed) {
         cancelDebounce();
+        setSuggestOpen(false);
+        setRecent(rememberSearch(trimmed));
         doSearch(trimmed);
       }
+    }
+    if (e.key === "Escape" && showing) {
+      setSuggestOpen(false);
+      return;
     }
     if (e.key === "Escape") {
       setSearchQuery("");
@@ -441,6 +483,28 @@ export function Inbox() {
   }, [pushSystemMessage]);
 
   const allMissives = data?.pages.flatMap((p) => p.missives) ?? [];
+
+  // What the suggestions know without asking: people and categories in the
+  // mail on screen, the folders, and recent searches.
+  const peopleKey = allMissives.map((m) => m.id).join(",");
+  const suggestContext = useMemo(() => {
+    const people = new Map<string, { name?: string; address: string }>();
+    const categories = new Set(Object.keys(CLASSIFICATION_COLORS));
+    for (const m of allMissives) {
+      for (const p of [m.from, ...(m.to ?? []), ...(m.cc ?? [])]) {
+        if (p?.address && !people.has(p.address.toLowerCase())) people.set(p.address.toLowerCase(), { name: p.name, address: p.address });
+      }
+      if (m.classification) categories.add(m.classification.toLowerCase());
+    }
+    return {
+      people: [...people.values()],
+      categories: [...categories],
+      folders: (folders ?? []).map((f) => ({ slug: f.slug, name: f.name })),
+      recent,
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [peopleKey, folders, recent]);
+  const { items: suggestions } = useSearchSuggestions(searchQuery, suggestOpen && !semantic, suggestContext);
   const total = data?.pages[0]?.total;
 
   // Infinite scroll sentinel
@@ -475,7 +539,7 @@ export function Inbox() {
           <div
             className={cn(
               // Phones: its own full-width row under the title; wider screens: inline.
-              "order-last basis-full sm:order-none sm:basis-auto flex items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-1.5 transition-all duration-200 min-w-0",
+              "relative order-last basis-full sm:order-none sm:basis-auto flex items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-1.5 transition-all duration-200 min-w-0",
               searchQuery || activeSearch || semantic
                 ? "sm:flex-1 ring-1 ring-primary"
                 : "sm:w-64 sm:focus-within:w-80 focus-within:ring-1 focus-within:ring-primary"
@@ -491,16 +555,37 @@ export function Inbox() {
               ref={searchInputRef}
               type="text"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setSuggestOpen(true);
+                setSuggestIdx(-1);
+              }}
+              onFocus={() => setSuggestOpen(true)}
+              onBlur={() => setSuggestOpen(false)}
               onKeyDown={handleKeyDown}
+              role="combobox"
+              aria-autocomplete="list"
+              aria-expanded={suggestOpen && !semantic && suggestions.length > 0}
+              aria-controls="search-suggestions"
+              aria-activedescendant={suggestOpen && suggestIdx >= 0 ? `search-suggestions-${suggestIdx}` : undefined}
               placeholder={
                 semantic
                   ? "Ask AI about your mail, then press Enter"
-                  : "Search messages..."
+                  : "Search: a name, from:, subject:, has:attachment…"
               }
               className="flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground outline-none min-w-0"
             />
 
+            {suggestOpen && !semantic && (
+              <SearchSuggestionList
+                id="search-suggestions"
+                items={suggestions}
+                active={suggestIdx}
+                onPick={pickSuggestion}
+                onHover={setSuggestIdx}
+                onForget={(q) => setRecent(forgetSearch(q))}
+              />
+            )}
             {(searchQuery || activeSearch) && (
               <button
                 onClick={clearSearch}
@@ -686,6 +771,21 @@ export function Inbox() {
                 ? "Try a different query or switch to AI search"
                 : "Connect an account in Settings to get started"}
             </p>
+            {/* The words read as operators ("invoices from dana") may find what the words alone didn't. */}
+            {activeSearch && readNaturalSearch(activeSearch, suggestContext) && (
+              <button
+                type="button"
+                className="mt-3 text-sm text-primary hover:underline"
+                onClick={() => {
+                  const q = readNaturalSearch(activeSearch, suggestContext)!;
+                  setSearchQuery(q);
+                  setRecent(rememberSearch(q));
+                  doSearch(q);
+                }}
+              >
+                Search for {readNaturalSearch(activeSearch, suggestContext)} instead
+              </button>
+            )}
           </div>
         )}
 
